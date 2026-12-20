@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import time
 from dataclasses import asdict
@@ -18,6 +19,13 @@ LOCAL_SUFFIXES = (".home", ".lan", ".local", ".localdomain", ".internal", ".arpa
 
 ICON = {"critical": "✖", "high": "✖", "medium": "⚠", "low": "•", "info": "·"}
 COLOR = {"critical": "1;31", "high": "31", "medium": "33", "low": "36", "info": "2"}
+# control characters, and the format characters that reorder or hide text (bidi overrides, zero-width), in names,
+# certificates and paths: shown as escapes so they cannot repaint the terminal or disguise what is printed
+UNSAFE = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
+
+
+def clean(text) -> str:
+    return UNSAFE.sub(lambda m: f"\\x{ord(m[0]):02x}" if ord(m[0]) < 256 else f"\\u{ord(m[0]):04x}", str(text))
 
 
 def _paint(enabled: bool):
@@ -39,7 +47,10 @@ class Out:
         self.save = open(args.save, "a", encoding="utf-8") if getattr(args, "save", None) else None
 
     def clock(self, ts: float) -> str:
-        return time.strftime("%H:%M:%S", time.localtime(ts)) if ts > 1e9 else f"{ts:>8.1f}"
+        try:
+            return time.strftime("%H:%M:%S", time.localtime(ts)) if ts > 1e9 else f"{ts:>8.1f}"
+        except (OverflowError, OSError, ValueError):     # past what the platform's clock can show
+            return f"{ts:>8.0f}"
 
     def event(self, ev, action: str = ""):
         if self.save:
@@ -50,18 +61,19 @@ class Out:
         if not getattr(self.args, "verbose", False) or self.args.json:
             return
         p = self.p
-        who = (os.path.basename(ev.process) if ev.process else f"pid {ev.pid}" if ev.pid else "-")[:22]
+        who = clean(os.path.basename(ev.process) if ev.process else f"pid {ev.pid}" if ev.pid else "-")[:22]
         if isinstance(ev, Dns) and (ev.name.lower().endswith(LOCAL_SUFFIXES) or "." not in ev.name.strip(".")):
             return                                       # search-suffix and reverse lookups: noise, not traffic
         if isinstance(ev, Conn) and not public_ip(ev.ip):
             return
         if isinstance(ev, Tls):
             addr = f"[{ev.ip}]:{ev.port}" if ":" in ev.ip else f"{ev.ip}:{ev.port}"
-            what = f"certificate {ev.subject}" if ev.subject else f"hello {ev.sni}"
+            what = clean(f"certificate {ev.subject}" if ev.subject else f"hello {ev.sni}")
             line = f"{p(self.clock(ev.ts), '2')}  {p('TLS ', '34')} {who:<22} {addr} {what}"
         elif isinstance(ev, Dns):
             ans = ", ".join(ev.answers[:3]) + (" …" if len(ev.answers) > 3 else "") if ev.answers else ev.rcode
-            line = f"{p(self.clock(ev.ts), '2')}  {p('DNS ', '36')} {who:<22} {ev.name} {p(ev.qtype, '2')} → {ans}"
+            line = (f"{p(self.clock(ev.ts), '2')}  {p('DNS ', '36')} {who:<22} {clean(ev.name)} {p(clean(ev.qtype), '2')} → "
+                    f"{clean(ans)}")
         else:
             addr = f"[{ev.ip}]:{ev.port}" if ":" in ev.ip else f"{ev.ip}:{ev.port}"
             line = f"{p(self.clock(ev.ts), '2')}  {p('CONN', '35')} {who:<22} {addr}"
@@ -74,11 +86,11 @@ class Out:
             print(json.dumps(a.to_dict()), flush=True)
             return
         p = self.p
-        who = f"  {os.path.basename(a.process)}" + (f" (pid {a.pid})" if a.pid else "") if a.process else ""
+        who = f"  {clean(os.path.basename(a.process))}" + (f" (pid {a.pid})" if a.pid else "") if a.process else ""
         tech = f"  {a.technique}" if a.technique else ""
         print(f"{p(self.clock(a.last), '2')}  {p(f'{ICON[a.severity]} {a.severity.upper():<8}', COLOR[a.severity])} "
-              f"{p(a.title, '1')}{p(who, '36')}{p(tech, '35')}", flush=True)
-        print(p(f"            └ {a.detail}", "2"), flush=True)
+              f"{p(clean(a.title), '1')}{p(who, '36')}{p(tech, '35')}", flush=True)
+        print(p(f"            └ {clean(a.detail)}", "2"), flush=True)
 
     def summary(self, engine: Engine, elapsed: float, header: str):
         if self.args.json:
@@ -92,9 +104,9 @@ class Out:
             print(p(" ✔ nothing suspicious seen", "1;32"))
             return
         for a in shown[:40]:
-            who = os.path.basename(a.process) if a.process else ""
+            who = clean(os.path.basename(a.process)) if a.process else ""
             times = f"×{a.count}" if a.count > 1 else ""
-            print((f"   {p(f'{ICON[a.severity]} {a.severity.upper():<8}', COLOR[a.severity])} {a.title}  "
+            print((f"   {p(f'{ICON[a.severity]} {a.severity.upper():<8}', COLOR[a.severity])} {clean(a.title)}  "
                    f"{p(who, '36')} {p(times, '2')}").rstrip())
         counts = engine.summary()
         print(p(" " + "  ·  ".join(f"{counts[s]} {s}" for s in SEVERITIES if counts[s]), "1"))
@@ -164,17 +176,21 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "analyze":
         from . import sources
         engine = Engine()
+        failed = False
         for path in args.files:
+            notes: list[str] = []
             try:
-                for ev in sources.read(path):
+                for ev in sources.read(path, notes):
                     out.event(ev)
                     for a in engine.feed(ev):
                         out.alert(a)
             except (OSError, sources.SourceError) as e:
-                print(f"panoptes: {e}", file=sys.stderr)
-                return 2
+                print(f"panoptes: {clean(e)}", file=sys.stderr)
+                failed = True                            # the other files are still read
+            for note in notes:
+                print(f"panoptes: {clean(path.name)}: {note}", file=sys.stderr)
         out.summary(engine, time.time() - started, f"{len(args.files)} file(s)")
-        return _exit(engine, args)
+        return 2 if failed else _exit(engine, args)
 
     if args.cmd == "watch":
         if sys.platform != "win32":

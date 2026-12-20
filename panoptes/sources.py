@@ -3,8 +3,11 @@ and plain lists of domain names. Each becomes the engine's Dns and Conn events."
 
 from __future__ import annotations
 
+import dataclasses
 import ipaddress
 import json
+import math
+import os
 import struct
 from pathlib import Path
 from typing import Iterator
@@ -15,6 +18,10 @@ from .engine import Conn, Dns, Tls
 
 class SourceError(ValueError):
     pass
+
+
+PCAP_MAGIC = (b"\xd4\xc3\xb2\xa1", b"\xa1\xb2\xc3\xd4", b"\x4d\x3c\xb2\xa1", b"\xa1\xb2\x3c\x4d")
+MAX_FLOWS = 50_000          # TCP connections followed at once; about 30 MB when every one is left open
 
 
 # ── packets ──────────────────────────────────────────────────────────────────
@@ -57,34 +64,51 @@ def _ip(pkt: bytes):
     return None
 
 
-def _frames(path: Path) -> Iterator[tuple[float, int, bytes]]:
-    data = path.read_bytes()
-    if len(data) < 24:
-        raise SourceError(f"{path.name}: too short to be a capture")
-    magic = data[:4]
-    if magic in (b"\xd4\xc3\xb2\xa1", b"\xa1\xb2\xc3\xd4", b"\x4d\x3c\xb2\xa1", b"\xa1\xb2\x3c\x4d"):
-        e = "<" if magic in (b"\xd4\xc3\xb2\xa1", b"\x4d\x3c\xb2\xa1") else ">"
-        nano = magic in (b"\x4d\x3c\xb2\xa1", b"\xa1\xb2\x3c\x4d")
-        link = struct.unpack_from(e + "I", data, 20)[0] & 0x0FFFFFFF
-        pos = 24
-        while pos + 16 <= len(data):
-            sec, frac, incl, _ = struct.unpack_from(e + "IIII", data, pos)
-            pos += 16
-            yield sec + frac / (1e9 if nano else 1e6), link, data[pos:pos + incl]
-            pos += incl
-        return
-    if magic == b"\x0a\x0d\x0d\x0a":                  # pcapng
-        pos, e, links, res = 0, "<", [], []
-        while pos + 12 <= len(data):
-            btype = struct.unpack_from(e + "I", data, pos)[0]
+def _frames(path: Path, notes: list) -> Iterator[tuple[float, int, bytes]]:
+    """(timestamp, link type, frame) for each packet, read one record at a time."""
+    with path.open("rb") as f:
+        size = os.fstat(f.fileno()).st_size
+        head = f.read(24)
+        if len(head) < 24:
+            raise SourceError(f"{path.name}: too short to be a capture")
+        magic = head[:4]
+        if magic in PCAP_MAGIC:
+            e = "<" if magic in (b"\xd4\xc3\xb2\xa1", b"\x4d\x3c\xb2\xa1") else ">"
+            nano = magic in (b"\x4d\x3c\xb2\xa1", b"\xa1\xb2\x3c\x4d")
+            link = struct.unpack_from(e + "I", head, 20)[0] & 0x0FFFFFFF
+            while rec := f.read(16):
+                if len(rec) < 16:
+                    notes.append(f"the capture ends inside a packet header at byte {f.tell() - len(rec):,}")
+                    return
+                sec, frac, incl, _ = struct.unpack_from(e + "IIII", rec)
+                left = size - f.tell()
+                yield sec + frac / (1e9 if nano else 1e6), link, f.read(min(incl, left))
+                if incl > left:                                  # cut short, or a forged length: nothing after it can be trusted
+                    notes.append(f"a packet at byte {f.tell() - 16 - left:,} claims {incl:,} bytes, more than the file has left")
+                    return
+            return
+        if magic != b"\x0a\x0d\x0d\x0a":
+            raise SourceError(f"{path.name}: not a pcap or pcapng capture")
+        f.seek(0)
+        e, links, res = "<", [], []
+        while block := f.read(12):                               # type, length and the first body word
+            if len(block) < 12:
+                notes.append(f"the capture ends inside a block at byte {f.tell() - len(block):,}")
+                return
+            btype = struct.unpack_from(e + "I", block)[0]
             if btype == 0x0A0D0D0A:
-                e = "<" if data[pos + 8:pos + 12] == b"\x4d\x3c\x2b\x1a" else ">"
+                e = "<" if block[8:12] == b"\x4d\x3c\x2b\x1a" else ">"
                 links, res = [], []
-            blen = struct.unpack_from(e + "I", data, pos + 4)[0]
-            if blen < 12:
-                break
-            body = data[pos + 8:pos + blen - 4]
+            blen = struct.unpack_from(e + "I", block, 4)[0]
+            if blen < 12 or blen - 12 > size - f.tell():
+                notes.append(f"a block at byte {f.tell() - 12:,} has an impossible length ({blen:,})")
+                return
+            body = (block[8:] + f.read(blen - 12))[:-4]
             if btype == 1:                                           # interface description
+                if len(body) < 8:
+                    links.append(None)                               # keep the numbering; its packets are skipped
+                    res.append(1e6)
+                    continue
                 links.append(struct.unpack_from(e + "H", body, 0)[0])
                 res.append(1e6)
                 k = 8
@@ -92,19 +116,16 @@ def _frames(path: Path) -> Iterator[tuple[float, int, bytes]]:
                     code, ln = struct.unpack_from(e + "HH", body, k)
                     if code == 0:
                         break
-                    if code == 9 and ln >= 1:
+                    if code == 9 and ln >= 1 and k + 4 < len(body):
                         r = body[k + 4]
                         res[-1] = 2 ** (r & 0x7F) if r & 0x80 else 10 ** r
                     k += 4 + (ln + 3) // 4 * 4
             elif btype == 6 and len(body) >= 20:                      # enhanced packet
                 iface, hi, lo, cap, _ = struct.unpack_from(e + "IIIII", body, 0)
-                if iface < len(links):
+                if iface < len(links) and links[iface] is not None:
                     yield ((hi << 32) | lo) / res[iface], links[iface], body[20:20 + cap]
-            elif btype == 3 and links:                               # simple packet
+            elif btype == 3 and links and links[0] is not None:     # simple packet
                 yield 0.0, links[0], body[4:]
-            pos += blen
-        return
-    raise SourceError(f"{path.name}: not a pcap or pcapng capture")
 
 
 def _tls_segment(flows: dict, names: dict, ts: float, src: str, sport: int, dst: str, dport: int, seq: int,
@@ -116,10 +137,12 @@ def _tls_segment(flows: dict, names: dict, ts: float, src: str, sport: int, dst:
         if key in flows or data[:1] != b"\x16" or data[1:2] != b"\x03":
             flows[key] = None                          # not TLS, or the capture joined it mid-stream
             return
+        if len(flows) >= MAX_FLOWS:
+            return
         f = flows[key] = [tls.Stream(), seq, {}]
     stream, expect, early = f
     if seq != expect:
-        if 0 < (seq - expect) & 0xFFFFFFFF < 1 << 20 and len(early) < 256:
+        if 0 < (seq - expect) & 0xFFFFFFFF < tls.MAX_STREAM and len(early) < 256:
             early[seq] = data                          # arrived before a gap: keep it until the gap fills
         return                                         # (or a retransmission of what we already have)
     chunks = [data]
@@ -144,12 +167,14 @@ def _tls_segment(flows: dict, names: dict, ts: float, src: str, sport: int, dst:
         flows[key] = None
 
 
-def from_capture(path: Path) -> Iterator[Dns | Conn | Tls]:
+def from_capture(path: Path, notes: list | None = None) -> Iterator[Dns | Conn | Tls]:
+    notes = [] if notes is None else notes
     pending: dict[tuple, tuple[float, str, str]] = {}
     flows: dict[tuple, list | None] = {}
     names: dict[tuple, str | None] = {}
     syns: dict[tuple, Conn] = {}
-    for ts, link, frame in _frames(path):
+    full = 0
+    for ts, link, frame in _frames(path, notes):
         pkt = _l3(link, frame)
         ip = _ip(pkt) if pkt else None
         if not ip:
@@ -178,11 +203,17 @@ def from_capture(path: Path) -> Iterator[Dns | Conn | Tls]:
             if flags & 0x02 and not flags & 0x10:                    # SYN without ACK: a new outbound connection
                 syns[(src, sport, dst, dport)] = Conn(ts, dst, dport, "tcp")
             data = payload[(payload[12] >> 4) * 4:]
+            key = (src, sport, dst, dport)
             if data:
+                full += len(flows) >= MAX_FLOWS and key not in flows
                 yield from _tls_segment(flows, names, ts, src, sport, dst, dport, struct.unpack_from("!I", payload, 4)[0], data)
-                c = syns.pop((src, sport, dst, dport), None)
+                c = syns.pop(key, None)
                 if c:
                     yield c                                          # after its ClientHello, which may name it
+            if flags & 0x05:                                         # FIN or RST: this direction is over
+                flows.pop(key, None)
+    if full:
+        notes.append(f"more than {MAX_FLOWS:,} TCP connections open at once: {full:,} segments of later ones not read for TLS")
     for (_, _, _), (ts, name, qtype) in pending.items():           # queries that never got an answer
         yield Dns(ts, name, qtype, [], "NOANSWER")
     yield from sorted(syns.values(), key=lambda c: c.ts)            # connections that never sent data
@@ -190,44 +221,91 @@ def from_capture(path: Path) -> Iterator[Dns | Conn | Tls]:
 
 # ── logs ─────────────────────────────────────────────────────────────────────
 
-def from_zeek(path: Path) -> Iterator[Dns]:
+def _lines(path: Path):
+    with path.open(encoding="utf-8", errors="replace") as f:
+        for line in f:
+            yield line.rstrip("\n")
+
+
+def _skipped(notes: list, bad: int, first: int):
+    if bad:
+        notes.append(f"{bad:,} line{'s' if bad > 1 else ''} could not be read and {'were' if bad > 1 else 'was'} skipped "
+                     f"(first: line {first})")
+
+
+def from_zeek(path: Path, notes: list | None = None) -> Iterator[Dns]:
+    notes = [] if notes is None else notes
     fields: list[str] = []
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+    bad = first = 0
+    for i, line in enumerate(_lines(path), 1):
         if line.startswith("#fields"):
             fields = line.split("\t")[1:]
             continue
         if line.startswith("#") or not fields:
             continue
         row = dict(zip(fields, line.split("\t")))
+        try:
+            ts = float(row.get("ts", 0) or 0)
+        except ValueError:
+            ts = math.nan
+        if not math.isfinite(ts):
+            bad, first = bad + 1, first or i
+            continue
         answers = [a for a in row.get("answers", "-").split(",") if a not in ("-", "")]
-        yield Dns(float(row.get("ts", 0) or 0), row.get("query", ""), row.get("qtype_name", "A"),
+        yield Dns(ts, row.get("query", ""), row.get("qtype_name", "A"),
                   [a for a in answers if a.replace(".", "").replace(":", "").isalnum()], row.get("rcode_name", "NOERROR"))
+    _skipped(notes, bad, first)
 
 
-def from_jsonl(path: Path) -> Iterator[Dns | Conn]:
+# field types of the saved events, as their annotations spell them
+FIELD_TYPES = {"float": (int, float), "int": int, "str": str, "list[str]": list}
+
+
+def _event(d: dict) -> Dns | Conn | Tls:
+    kind = d.pop("kind", "dns")
+    ev = Dns(**d) if kind == "dns" else Tls(**d) if kind == "tls" else Conn(**d)
+    for f in dataclasses.fields(ev):
+        v = getattr(ev, f.name)
+        if v is None and f.type.endswith("None"):
+            continue
+        if (not isinstance(v, FIELD_TYPES[f.type.removesuffix(" | None")]) or isinstance(v, bool)
+                or isinstance(v, float) and not math.isfinite(v) or isinstance(v, list) and not all(isinstance(x, str) for x in v)):
+            raise ValueError(f"{f.name} has the wrong type")
+    return ev
+
+
+def from_jsonl(path: Path, notes: list | None = None) -> Iterator[Dns | Conn | Tls]:
     """panoptes' own --save format, one event per line."""
-    for line in path.read_text(encoding="utf-8").splitlines():
+    notes = [] if notes is None else notes
+    bad = first = 0
+    for i, line in enumerate(_lines(path), 1):
         if not line.strip():
             continue
-        d = json.loads(line)
-        kind = d.pop("kind", "dns")
-        yield Dns(**d) if kind == "dns" else Tls(**d) if kind == "tls" else Conn(**d)
+        try:
+            ev = _event(json.loads(line))
+        except (ValueError, TypeError, AttributeError):
+            bad, first = bad + 1, first or i
+            continue
+        yield ev
+    _skipped(notes, bad, first)
 
 
 def from_list(path: Path) -> Iterator[Dns]:
-    for i, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines()):
+    for i, line in enumerate(_lines(path)):
         name = line.strip().split()[0] if line.strip() and not line.startswith("#") else ""
         if name:
             yield Dns(float(i), name)
 
 
-def read(path: Path) -> Iterator[Dns | Conn]:
-    head = path.read_bytes()[:4] if path.stat().st_size >= 4 else b""
-    if head in (b"\xd4\xc3\xb2\xa1", b"\xa1\xb2\xc3\xd4", b"\x4d\x3c\xb2\xa1", b"\xa1\xb2\x3c\x4d", b"\x0a\x0d\x0d\x0a"):
-        return from_capture(path)
-    text = path.read_text(encoding="utf-8", errors="replace")[:4096]
+def read(path: Path, notes: list | None = None) -> Iterator[Dns | Conn | Tls]:
+    """Events from one file; anything skipped or cut short is described in `notes`."""
+    with path.open("rb") as f:
+        head = f.read(4096)
+    if head[:4] in PCAP_MAGIC or head[:4] == b"\x0a\x0d\x0d\x0a":
+        return from_capture(path, notes)
+    text = head.decode("utf-8", errors="replace")
     if text.startswith("#separator") or "#fields" in text:
-        return from_zeek(path)
+        return from_zeek(path, notes)
     if text.lstrip().startswith("{"):
-        return from_jsonl(path)
+        return from_jsonl(path, notes)
     return from_list(path)

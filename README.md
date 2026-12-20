@@ -28,7 +28,7 @@ $ panoptes analyze tests/fixtures/tls.pcap -v
 14:42:22  ✖ HIGH     victim-pc.duckdns.org: dynamic dns  T1568
             └ dynamic DNS: a free name that follows a home IP, the classic address of a RAT's controller
 
- panoptes v0.2.0  ·  1 file(s)  ·  10 events  ·  0s
+ panoptes v0.3.0  ·  1 file(s)  ·  10 events  ·  0s
    ✖ CRITICAL AsyncRAT server certificate on 203.0.113.66:6606
    ✖ CRITICAL Cobalt Strike server certificate on cdn.update-check.net:443
    ✖ HIGH     victim-pc.duckdns.org: dynamic dns
@@ -72,7 +72,7 @@ panoptes analyze capture.pcapng    # Wireshark/tcpdump captures, Zeek dns.log, s
 | `trap` | every question sent to it. `--sinkhole IP` answers all of them with your address (ApateDNS-style), `--nxdomain` says no name exists, `--guard` forwards normally but sinkholes flagged names, and with no option it forwards and watches | point a machine's or VM's DNS at it; port 53 |
 | `analyze` | pcap and pcapng (Ethernet, Linux SLL, raw IP, VLANs; IPv4 and IPv6): DNS, connections and TLS handshakes (the server name, and the certificate up to TLS 1.2), with TCP segments put back in order. Also Zeek `dns.log`, panoptes' own `--save` files, plain domain lists | nothing |
 
-`--json` prints one alert per line for a SIEM. `-v` prints every lookup and connection as it happens. `--save events.jsonl` records them all so you can analyze them again later. Exit codes: `0` nothing at or above `--fail-on` (default `high`), `1` alerts, `2` it could not run.
+`--json` prints one alert per line for a SIEM, with its `confidence` and `evidence` (see [How sure is it](#how-sure-is-it)) and `schema_version: 2`. `-v` prints every lookup and connection as it happens. `--save events.jsonl` records them all so you can analyze them again later. Exit codes: `0` nothing at or above `--fail-on` (default `high`), `1` alerts, `2` it could not run or could not read one of the files (the others are still read).
 
 ## What it catches
 
@@ -94,7 +94,19 @@ panoptes analyze capture.pcapng    # Wireshark/tcpdump captures, Zeek dns.log, s
 
 **Every name rule also runs on TLS server names.** In a capture, the name in a ClientHello goes through the same checks as a lookup (dynamic DNS, tunnels, paste sites, random names, beacons), so a malware that resolves over DoH, or a capture that started after the lookup, still gives its destination away.
 
-**Context changes severity.** A program running from `Temp`, `Downloads` or the top of `AppData\Roaming` gets one level more. So does a background program calling an IP-lookup or paste service; the same call from a browser is a person, not a stealer. Telegram using its own API is fine. Traffic to big operators (Microsoft, Google, Amazon, Cloudflare, Discord…) never counts as a beacon, because telemetry is periodic by design.
+**Context changes severity.** A program running from `Temp`, `Downloads` or the top of `AppData\Roaming` gets one level more. So does a background program calling an IP-lookup or paste service; the same call from a browser is a person, not a stealer. Telegram using its own API is fine. Traffic to big operators (Microsoft, Google, Amazon, Cloudflare, Discord, Netflix, Dropbox, the browser vendors…) never counts as a beacon, because telemetry is periodic by design. A browser keeping time with a site is recorded as an `info` beacon, not shown by default: an open tab polls too.
+
+## How sure is it
+
+Every alert carries a `confidence` and the `evidence` it rests on (in `--json`). Severity says how bad it would be; confidence says how much the observation alone points to malware.
+
+| confidence | meaning | rules |
+|---|---|---|
+| `strong` | made by malware or attack tools, rarely by anything else | `rat-cert` (a default RAT or C2 certificate, by name or Cobalt Strike's serial), `mining-pool`, `dns-exfil` once 5 or more encoded names went to one domain |
+| `moderate` | a pattern malware makes and normal software seldom does | `beacon`, `dns-exfil` (fewer names), `dns-c2`, `nx-storm`, `dga` with 2 or more names or a failed lookup, `lolbin`, `doh`, `dynamic-dns`, `tunnel`, `tor-gateway` |
+| `weak` | common in normal use too; worth a look with other signs | `rat-port` (a port alone), `direct-ip`, a single random-looking name, `ip-lookup`, `paste`, `file-drop`, `chat-api` |
+
+The evidence is what was measured: a beacon's contact count, interval and jitter; a DGA's name count, latest name and language score; the number of encoded subdomains and why they look encoded; the certificate's subject and issuer and whether its name or its serial matched; and, when severity was raised for it, where the program runs from.
 
 ## How well it works
 
@@ -102,7 +114,7 @@ panoptes analyze capture.pcapng    # Wireshark/tcpdump captures, Zeek dns.log, s
 - **TLS on real servers:** handshakes recorded from real connections to github.com and pypi.org (TLS 1.2 and 1.3) and cloudflare-dns.com read back with the right server names and certificates, and raised **0** alerts.
 - **The trap, on Windows:** real `nslookup` queries were answered, sinkholed and blocked, each attributed to `nslookup.exe` by the PID owning the source port.
 - **watch, on my everyday PC without administrator rights:** it judged 38 open connections from Claude, Chrome, Discord, ASUS and Windows services and raised **0** alerts.
-- **Tests:** 28 tests cover simulated dnscat2 and iodine exfiltration, CryptoLocker and hash DGAs, a jittered 30-second RAT beacon, Quasar's port over duckdns, mshta, stealer habits, pcap and Zeek parsing, real OpenSSL handshakes with AsyncRAT and Cobalt Strike certificates, TCP segments out of order, DoH from a background program, and the trap answering over a real socket. They also cover the quiet side: normal browsing and periodic Microsoft telemetry. On GitHub's Windows runner (administrator), CI switches on the DNS Client log and checks that `watch` sees real lookups and flags them.
+- **Tests:** 48 tests cover simulated dnscat2 and iodine exfiltration, CryptoLocker and hash DGAs, a jittered 30-second RAT beacon, Quasar's port over duckdns, mshta, stealer habits, pcap and Zeek parsing, real OpenSSL handshakes with AsyncRAT and Cobalt Strike certificates, TCP segments out of order, DoH from a background program, and the trap answering over a real socket. They also cover the quiet side: normal browsing and periodic Microsoft telemetry, a Dropbox client, Brave's updater and a browser tab polling its site. 20 of them feed it hostile input: damaged and forged captures, DNS names past the protocol's limits, escape sequences in names, a flood against the trap, and a DNS tunnel against guard mode. On GitHub's Windows runner (administrator), CI switches on the DNS Client log and checks that `watch` sees real lookups and flags them.
 
 ## Limits
 
@@ -111,6 +123,27 @@ panoptes analyze capture.pcapng    # Wireshark/tcpdump captures, Zeek dns.log, s
 - **Dictionary-word DGAs read like language and pass.** A beacon with very high jitter (over 20%) also passes. These are heuristics; they show you where to look.
 - **TLS 1.3 encrypts the certificate,** so `rat-cert` needs TLS 1.2 or older (AsyncRAT and its forks use .NET's SslStream, which still negotiates 1.2 on many systems). Encrypted Client Hello hides the server name too; it is still rare outside Cloudflare.
 - **Live mode watches TCP only;** UDP flows other than DNS are not followed.
+- **Guard mode judges a name after forwarding it,** because the verdict needs the lookup: the first one or two queries of a DNS tunnel, and each new DGA name, still reach the upstream resolver. After that, a tunnel's whole domain is blocked.
+- **In a capture the program is unknown,** so a browser tab polling a site on a timer is still a `high` beacon there.
+- **The trap answers anyone who can reach it.** It listens on `127.0.0.1` unless told otherwise; with `--listen` on a network address, forward and guard mode make it an open resolver for that network, so keep it off the internet.
+
+## Safety and limits
+
+- **Read-only.** `watch` reads the connection tables and the DNS Client log; `enable-dns-log` is the only setting it changes, and only when asked. The trap forwards only to `--upstream`, never to a server a query names, and in `--sinkhole` and `--nxdomain` mode forwards nothing.
+- **Input is untrusted.** Names, server names, certificate fields and program paths are printed with control characters and bidi or zero-width characters escaped (`\x1b`, `\u202e`), so a capture cannot repaint the terminal, hide a line or reverse a name. JSON is escaped as JSON.
+- **A bad part is skipped, not the rest.** A damaged pcapng interface skips its own packets; a bad line in saved events or a Zeek log is skipped; a file that cannot be read does not stop the others. Each is reported on stderr (`panoptes: <file>: <note>`), as is a capture that ends early or claims more bytes than it has.
+- **Bounded work:**
+
+  | limit | value |
+  |---|---|
+  | memory for a capture or log file | one packet or line at a time, not the file (a 50 MB pcap: under 1 MB; before 0.3.0, 50 MB) |
+  | a DNS name | 255 bytes on the wire, compression pointers followed (at most 11 deep); longer names are refused and ignored by the rules |
+  | TCP connections followed for TLS at once | 50,000 (200,000 never-closed connections: 30 MB; before, 134 MB); let go at FIN or RST |
+  | one TLS handshake | 128 KB, with up to 256 segments kept while a gap fills |
+  | queries the trap handles at once | 64; past that a flood is dropped (3,000 queries with a slow upstream held 2,327 threads before) |
+  | distinct subdomains counted per domain | 200 (the point where `dns-exfil` fires) |
+
+- **Known limits of the limits.** Early segments are copies of the capture, so a hostile capture can make panoptes hold about as much as its own TCP payload. The 50,000 connections count every TCP connection that carried data and has not closed; past that, later connections are not read for TLS, and that is noted. `watch` and `trap` keep one entry per destination they have seen, so a long run grows with the number of distinct names (300,000 under one domain: 39 MB).
 
 ## Layout
 
@@ -124,6 +157,7 @@ panoptes/sources.py   pcap, pcapng, Zeek dns.log, saved events, domain lists; TC
 panoptes/tls.py       ClientHello server names, X.509 certificates (a small DER reader), default RAT/C2 certificates
 tests/simulate.py     malware-shaped traffic and pcap bytes, generated offline
 tests/make_tls_capture.py   real OpenSSL handshakes, in memory, written as tests/fixtures/tls.pcap
+tests/test_hardening.py     hostile captures, logs and packets, the trap under load, false positives, evidence
 ```
 
 ## License

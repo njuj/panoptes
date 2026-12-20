@@ -166,6 +166,8 @@ digicert.com letsencrypt.org sectigo.com globalsign.com usertrust.com verisign.c
 npmjs.org npmjs.com pypi.org pythonhosted.org python.org jsdelivr.net unpkg.com wikipedia.org wikimedia.org
 adobe.com adobe.io epicgames.com riotgames.com ea.com ubisoft.com blizzard.com battle.net asus.com dell.com
 hp.com lenovo.com intel.com amd.com logitech.com razer.com corsair.com elgato.com windhawk.net rivatuner.net
+netflix.com nflxvideo.net nflxso.net nflximg.net nflxext.com dropbox.com dropboxapi.com dropboxstatic.com brave.com
+bravesoftware.com opera.com operacdn.com vivaldi.com arc.net
 """.split())
 
 

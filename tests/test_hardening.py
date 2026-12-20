@@ -1,0 +1,288 @@
+"""Hostile captures, logs and DNS packets, the trap under load, false positives, and the evidence behind alerts.
+
+Every input here is synthetic and built in memory; nothing talks to the network (the trap's upstream is replaced)."""
+
+import json
+import os
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import tracemalloc
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
+
+import simulate as S  # noqa: E402
+from make_tls_capture import tcp  # noqa: E402
+from panoptes import domains as D, sources, trap as trap_mod, wire  # noqa: E402
+from panoptes.engine import Conn, Dns, Engine  # noqa: E402
+from panoptes.trap import Policy, Trap  # noqa: E402
+
+ENV = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+SHB = struct.pack("<II", 0x0A0D0D0A, 28) + b"\x4d\x3c\x2b\x1a" + struct.pack("<HHq", 1, 0, -1) + struct.pack("<I", 28)
+CHROME = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+MAL = r"C:\Users\victim\AppData\Local\Temp\svch0st.exe"
+
+
+def pcap(frames) -> bytes:
+    head = struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1)
+    return head + b"".join(struct.pack("<IIII", 1, 0, len(f), len(f)) + f for f in frames)
+
+
+def block(btype: int, body: bytes) -> bytes:
+    return struct.pack("<II", btype, 12 + len(body)) + body + struct.pack("<I", 12 + len(body))
+
+
+def epb(frame: bytes, hi: int = 0, lo: int = 0) -> bytes:
+    return block(6, struct.pack("<IIIII", 0, hi, lo, len(frame), len(frame)) + frame + b"\0" * (-len(frame) % 4))
+
+
+def cli(*args):
+    return subprocess.run([sys.executable, "-m", "panoptes", *args], cwd=ROOT, env=ENV, capture_output=True,
+                          text=True, encoding="utf-8", timeout=120)
+
+
+class Files(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.dir = Path(d.name)
+
+    def file(self, name, data):
+        p = self.dir / name
+        p.write_bytes(data if isinstance(data, bytes) else data.encode("utf-8"))
+        return p
+
+    def read(self, p):
+        notes = []
+        return list(sources.read(p, notes)), notes
+
+
+class Captures(Files):
+    def test_damaged_interface_blocks_are_skipped(self):
+        dns = S.udp("10.0.0.1", 5000, "10.0.0.2", 53, wire.query("victim.duckdns.org"))
+        cut_option = struct.pack("<HHI", 1, 0, 0) + struct.pack("<HH", 9, 1)          # if_tsresol without its value
+        for name, idb, read in (("empty", block(1, b""), []), ("cut option", block(1, cut_option), ["victim.duckdns.org"])):
+            with self.subTest(name):
+                p = self.file("c.pcapng", SHB + idb + block(1, struct.pack("<HHI", 1, 0, 0)) + epb(dns))
+                evs, _ = self.read(p)                  # the packet is on interface 0, the damaged one
+                self.assertEqual([e.name for e in evs], read)
+
+    def test_a_forged_packet_length_ends_the_capture_with_a_note(self):
+        good = S.lookup_frames(1.0, "victim.duckdns.org", "203.0.113.9", 1)
+        data = S.pcap(good) + struct.pack("<IIII", 2, 0, 0xFFFFFFF0, 0xFFFFFFF0) + b"x" * 64
+        evs, notes = self.read(self.file("f.pcap", data))
+        self.assertEqual([e.name for e in evs], ["victim.duckdns.org"])
+        self.assertIn("4,294,967,280 bytes", notes[0])
+
+    def test_a_capture_is_read_one_packet_at_a_time(self):
+        pad = tcp("10.0.0.1", 40000, "10.0.0.3", 80, 1, b"G" * 1400)
+        p = self.file("big.pcap", pcap([pad] * 15000))       # 21 MB
+        tracemalloc.start()
+        for _ in sources.read(p):
+            pass
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        self.assertLess(peak, 2 * 2**20)
+
+    def test_open_tls_connections_are_bounded(self):
+        hello = b"\x16\x03\x01\x02\x00"
+        frames = [tcp("10.0.1.%d" % (i % 250), 1024 + i, "203.0.113.5", 443, 1, hello) for i in range(300)]
+        old, sources.MAX_FLOWS = sources.MAX_FLOWS, 100
+        self.addCleanup(setattr, sources, "MAX_FLOWS", old)
+        _, notes = self.read(self.file("open.pcap", pcap(frames)))
+        self.assertTrue(any("more than 100 TCP connections" in n for n in notes), notes)
+        closed = [tcp("10.0.1.%d" % (i % 250), 1024 + i, "203.0.113.5", 443, 1, hello, flags=0x19) for i in range(300)]
+        _, notes = self.read(self.file("closed.pcap", pcap(closed)))    # FIN with the data: each one is let go
+        self.assertEqual(notes, [])
+
+
+class DnsWire(unittest.TestCase):
+    def test_a_question_cut_short_is_a_wire_error(self):
+        with self.assertRaises(wire.WireError):
+            wire.parse(struct.pack("!HHHHHH", 7, 0x0100, 1, 0, 0, 0) + b"\x01a\x00")
+        with self.assertRaises(wire.WireError):
+            wire.parse(struct.pack("!HHHHHH", 7, 0x8180, 0, 1, 0, 0) + b"\x01a\x00\x00\x01")
+
+    def test_names_longer_than_dns_allows_are_refused(self):
+        longest = ".".join(["a" * 63] * 3) + "." + "b" * 61
+        self.assertEqual(wire.parse(wire.query(longest)).questions[0][0], longest)
+        # ten compression hops of 320 bytes each, all legal pointers: 3,199 characters before
+        hops, start, prev = bytearray(), 18, None
+        for _ in range(10):
+            here = start + len(hops)
+            hops += b"".join(b"\x3f" + b"b" * 63 for _ in range(5)) + (struct.pack("!H", 0xC000 | prev) if prev else b"\0")
+            prev = here
+        msg = struct.pack("!HHHHHH", 1, 0x0100, 1, 0, 0, 0) + struct.pack("!HHH", 0xC000 | prev, 1, 1) + hops
+        with self.assertRaises(wire.WireError):
+            wire.parse(msg)
+
+    def test_the_engine_ignores_names_no_resolver_would_carry(self):
+        e = Engine()
+        t = time.perf_counter()
+        e.feed(Dns(0, "x" * 64000 + ".duckdns.org"))
+        self.assertLess(time.perf_counter() - t, .05)
+        self.assertEqual(e.alerts, {})
+
+
+class Output(Files):
+    def test_escape_sequences_and_bidi_in_names_are_shown_escaped(self):
+        p = self.file("names.txt", "evil\u202emoc.duckdns.org\nx\x1b]0;owned\x07\x1b[8m.duckdns.org\n")
+        r = cli("analyze", str(p), "-v", "--no-color")
+        self.assertNotIn("\x1b", r.stdout)
+        self.assertNotIn("\u202e", r.stdout)
+        self.assertIn("evil\\u202emoc.duckdns.org", r.stdout)
+        self.assertIn("x\\x1b]0;owned\\x07\\x1b[8m.duckdns.org", r.stdout)
+
+    def test_bad_lines_are_skipped_and_counted(self):
+        jsonl = self.file("ev.jsonl", '{"kind": "dns", "ts": 1, "name": "a.duckdns.org"}\n{"kind": "dns", "ts": 2, "nmae": "x"}\n'
+                                      '{"kind": "conn", "ts": 3, "ip": "203.0.113.9", "port": [1]}\nnot json\n'
+                                      '{"kind": "dns", "ts": NaN, "name": "c.duckdns.org"}\n'
+                                      '{"kind": "dns", "ts": 4, "name": "b.duckdns.org"}\n')
+        zeek = self.file("dns.log", "#fields\tts\tquery\tqtype_name\trcode_name\tanswers\n"
+                                    "x\ta.no-ip.org\tA\tNOERROR\t-\n1.0\tb.no-ip.org\tA\tNOERROR\t-\n")
+        for p, alerts, skipped in ((jsonl, 2, "4 lines could not be read"), (zeek, 1, "1 line could not be read")):
+            with self.subTest(p.name):
+                r = cli("analyze", str(p), "--json")
+                self.assertEqual(r.returncode, 1, r.stderr)
+                self.assertEqual(len(r.stdout.splitlines()), alerts)
+                self.assertIn(skipped, r.stderr)
+
+    def test_a_bad_file_does_not_stop_the_others(self):
+        bad = self.file("bad.pcap", b"\xd4\xc3\xb2\xa1" + b"\0" * 10)
+        good = self.file("good.txt", "x.duckdns.org\n")
+        r = cli("analyze", str(bad), str(good), "--json")
+        self.assertEqual(r.returncode, 2)
+        self.assertEqual([json.loads(l)["target"] for l in r.stdout.splitlines()], ["x.duckdns.org"])
+
+    def test_timestamps_past_the_platform_clock(self):
+        frame = S.udp("10.0.0.1", 5000, "10.0.0.2", 53, wire.query("victim.duckdns.org"))
+        idb = block(1, struct.pack("<HHI", 1, 0, 0) + struct.pack("<HHB3x", 9, 1, 0) + struct.pack("<HH", 0, 0))  # seconds
+        p = self.file("ts.pcapng", SHB + idb + epb(frame, 0xFFFFFFFF, 0xFFFFFFFF))
+        r = cli("analyze", str(p), "--no-color")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("victim.duckdns.org: dynamic dns", r.stdout)
+
+
+class TrapUnderLoad(unittest.TestCase):
+    def start(self, policy, forward):
+        t = Trap(Engine(), policy, None, "127.0.0.1", 0)
+        t._forward = forward
+        threading.Thread(target=t.serve, daemon=True).start()
+        self.addCleanup(t.stop)
+        return t
+
+    def test_a_flood_never_holds_more_than_a_fixed_number_of_threads(self):
+        release = threading.Event()
+        t = self.start(Policy("forward"), lambda data: (release.wait(10), None)[1])
+        before = threading.active_count()
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.addCleanup(s.close)
+        for i in range(500):
+            s.sendto(wire.query(f"n{i}.example.com", "A", i), t.address)
+        time.sleep(1)
+        busy = threading.active_count() - before
+        release.set()
+        self.assertLessEqual(busy, trap_mod.IN_FLIGHT)
+
+    def test_truncated_queries_are_dropped_quietly(self):
+        died = []
+        old, threading.excepthook = threading.excepthook, lambda a: died.append(a.exc_type)
+        self.addCleanup(setattr, threading, "excepthook", old)
+        t = self.start(Policy("nxdomain"), None)
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.addCleanup(s.close)
+        for _ in range(5):
+            s.sendto(struct.pack("!HHHHHH", 7, 0x0100, 1, 0, 0, 0) + b"\x01a\x00", t.address)
+        s.settimeout(3)
+        s.sendto(wire.query("after.example.com", "A", 8), t.address)
+        self.assertEqual(wire.parse(s.recvfrom(4096)[0]).rcode, "NXDOMAIN")
+        self.assertEqual(died, [])
+
+
+class Guard(unittest.TestCase):
+    def guard(self):
+        sent = []
+        t = Trap(Engine(), Policy("guard"), None, "127.0.0.1", 0)
+        self.addCleanup(t.sock.close)
+        t._forward = lambda data: (sent.append(wire.parse(data).questions[0][0]), wire.reply(data, rcode=3))[1]
+        return t, sent
+
+    def test_exfiltration_is_blocked_for_the_whole_domain(self):
+        t, sent = self.guard()
+        names = S.tunnel_dnscat(os.urandom(300), "c2.example-cdn.net")
+        for n in names:
+            t.handle(wire.query(n, "TXT", 9), ("127.0.0.2", 5555))
+        self.assertEqual(len(names), 10)
+        self.assertLessEqual(len(sent), 2)                      # what it takes to reach a verdict
+
+    def test_every_name_a_high_alert_counts_is_blocked(self):
+        t, sent = self.guard()
+        names = S.dga_cryptolocker(4, 6)
+        for n in names + [names[4]]:                            # the DGA asks for the one that answered again
+            t.handle(wire.query(n, "A", 9), ("127.0.0.2", 5555))
+        self.assertEqual(sent, names)
+
+
+class FalsePositives(unittest.TestCase):
+    def periodic(self, name, every, process=None):
+        e = Engine()
+        for i in range(12):
+            e.feed(Dns(i * every, name, answers=["198.51.100.4"], process=process))
+            e.feed(Conn(i * every + .1, "198.51.100.4", 443, process=process))
+        return {(a.rule, a.severity) for a in e.alerts.values()}
+
+    def test_update_and_sync_services_are_not_beacons(self):
+        for name, every, proc in (("bolt.dropbox.com", 90, r"C:\Program Files\Dropbox\Client\Dropbox.exe"),
+                                  ("go-updater.brave.com", 3600, r"C:\Program Files\BraveSoftware\Update\BraveUpdate.exe"),
+                                  ("occ-0-1234-56.1.nflxso.net", 60, None)):
+            with self.subTest(name):
+                self.assertEqual(self.periodic(name, every, proc), set())
+
+    def test_a_browser_tab_polling_its_site_is_not_shown_as_a_beacon(self):
+        self.assertEqual(self.periodic("o12345.ingest.sentry.io", 30, CHROME), {("beacon", "info")})
+        self.assertIn(("beacon", "critical"), self.periodic("o12345.ingest.sentry.io", 30, MAL))
+
+    def test_netflix_video_cdn_is_not_a_dga(self):
+        self.assertTrue(D.generated("nflxvideo"))                # the letter model alone would flag it
+        e = Engine()
+        e.feed(Dns(0, "ipv4-c001-jed001-ix.1.oca.nflxvideo.net", answers=["198.51.100.5"]))
+        self.assertEqual(e.alerts, {})
+
+
+class Evidence(unittest.TestCase):
+    def test_every_alert_says_what_it_rests_on(self):
+        e = Engine()
+        for ev in ([Dns(0, "victim.duckdns.org", answers=["91.92.240.10"], process=MAL), Conn(1, "91.92.240.10", 4782, process=MAL)]
+                   + [Conn(t, "45.137.21.9", 443, process=MAL) for t in S.beacon(1000, 30, 10)]
+                   + [Dns(i, n, rcode="NXDOMAIN", process=MAL) for i, n in enumerate(S.dga_cryptolocker(4, 3))]):
+            e.feed(ev)
+        out = {a.rule: a.to_dict() for a in e.alerts.values()}
+        for a in out.values():
+            self.assertEqual(a["schema_version"], 2)
+            self.assertIn(a["confidence"], ("strong", "moderate", "weak"))
+            self.assertEqual(a["evidence"]["location"], "runs from a temp folder")
+            json.dumps(a)
+        self.assertEqual(out["beacon"]["evidence"]["interval_s"], 30.0)
+        self.assertEqual((out["rat-port"]["confidence"], out["rat-port"]["evidence"]["port"]), ("weak", 4782))
+        self.assertEqual(out["dga"]["evidence"]["names"], 3)
+        self.assertEqual(out["dynamic-dns"]["evidence"]["category"], "dynamic-dns")
+
+
+class SourceHygiene(unittest.TestCase):
+    def test_no_bidi_or_invisible_characters_in_the_source(self):
+        hidden = {0x061C, 0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0x2060, 0xFEFF, *range(0x202A, 0x202F), *range(0x2066, 0x206A)}
+        for path in [*ROOT.glob("panoptes/*.py"), *ROOT.glob("tests/*.py")]:
+            text = path.read_text(encoding="utf-8")
+            self.assertEqual([hex(ord(c)) for c in text if ord(c) in hidden], [], path.name)
+
+
+if __name__ == "__main__":
+    unittest.main()
