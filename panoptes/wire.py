@@ -26,7 +26,7 @@ class Message:
     answers: list[tuple[str, str, int, str]] = field(default_factory=list)   # (name, type, ttl, data)
 
 
-def _name(buf: bytes, pos: int, depth: int = 0) -> tuple[str, int]:
+def _name(buf: bytes, pos: int, depth: int = 0, size: int = 0) -> tuple[str, int]:
     labels, end = [], None
     while True:
         if pos >= len(buf):
@@ -41,10 +41,13 @@ def _name(buf: bytes, pos: int, depth: int = 0) -> tuple[str, int]:
             ptr = ((n & 0x3F) << 8) | buf[pos + 1]
             if end is None:
                 end = pos + 2
-            sub, _ = _name(buf, ptr, depth + 1)
+            sub, _ = _name(buf, ptr, depth + 1, size)
             labels.append(sub)
             pos = end
             return ".".join(l for l in labels if l), pos
+        size += 1 + n
+        if size > 254:                                 # 255 bytes with the root label (RFC 1035), pointers followed
+            raise WireError("name longer than 255 bytes")
         labels.append(buf[pos + 1:pos + 1 + n].decode("latin-1"))
         pos += 1 + n
     return ".".join(labels), end if end is not None else pos
@@ -58,11 +61,15 @@ def parse(buf: bytes) -> Message:
     pos = 12
     for _ in range(min(qd, 16)):
         name, pos = _name(buf, pos)
+        if pos + 4 > len(buf):
+            raise WireError("question cut short")
         qtype, _ = struct.unpack_from("!HH", buf, pos)
         pos += 4
         m.questions.append((name, TYPES.get(qtype, str(qtype))))
     for _ in range(min(an, 64)):
         name, pos = _name(buf, pos)
+        if pos + 10 > len(buf):
+            raise WireError("record cut short")
         rtype, _, ttl, rdlen = struct.unpack_from("!HHIH", buf, pos)
         pos += 10
         rdata = buf[pos:pos + rdlen]

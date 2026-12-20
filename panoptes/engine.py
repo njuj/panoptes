@@ -68,9 +68,11 @@ class Alert:
     last: float
     count: int = 1
     technique: str | None = None
+    confidence: str = "moderate"        # strong, moderate or weak: how much this alone points to malware
+    evidence: dict = field(default_factory=dict)    # the measured facts the alert rests on
 
     def to_dict(self) -> dict:
-        return dict(self.__dict__)
+        return {**self.__dict__, "schema_version": 2}
 
 
 # default ports of well-known RATs and post-exploitation frameworks
@@ -142,32 +144,39 @@ class Engine:
         self.gib: dict[str, set[str]] = defaultdict(set)            # process -> gibberish names
         self.contacts: dict[tuple, list[float]] = defaultdict(list)  # (process, target) -> timestamps
         self.events = 0
-        self.new: list[Alert] = []
+        self.new: list[Alert] = []                                  # raised or made worse by the last event
+        self.hit: list[Alert] = []                                  # every alert the last event counted towards
 
     # ── bookkeeping ──────────────────────────────────────────────────────────
-    def _raise(self, sev, rule, title, detail, ev, target, technique=None, key=None):
+    def _raise(self, sev, rule, title, detail, ev, target, technique=None, key=None, confidence="moderate", evidence=None):
         proc = ev.process or (f"pid {ev.pid}" if ev.pid else None)
+        evidence = dict(evidence or {})
         why = odd_location(ev.process)
         if why and RANK[sev] > RANK["critical"]:
             sev = bump(sev)
             detail += f"; the program {why}"
+            evidence["location"] = why
         k = key or (rule, proc_name(ev.process) or ev.pid, target)
         a = self.alerts.get(k)
         if a:
+            self.hit.append(a)
             a.count += 1
             a.last = ev.ts
             a.title, a.detail = title, detail                # the latest picture (counts grow)
+            a.confidence, a.evidence = confidence, evidence
             if RANK[sev] < RANK[a.severity]:
                 a.severity = sev
                 self.new.append(a)
             return a
-        a = Alert(sev, rule, title, detail, proc, ev.pid, target, ev.ts, ev.ts, technique=technique)
+        a = Alert(sev, rule, title, detail, proc, ev.pid, target, ev.ts, ev.ts, technique=technique, confidence=confidence,
+                  evidence=evidence)
         self.alerts[k] = a
         self.new.append(a)
+        self.hit.append(a)
         return a
 
     def feed(self, ev) -> list[Alert]:
-        self.new = []
+        self.new, self.hit = [], []
         self.events += 1
         if isinstance(ev, Dns):
             self._dns(ev)
@@ -180,7 +189,7 @@ class Engine:
     # ── DNS ──────────────────────────────────────────────────────────────────
     def _dns(self, ev: Dns):
         name = ev.name.lower().rstrip(".")
-        if not name or "." not in name or name.endswith(self.local):
+        if not name or "." not in name or len(name) > 253 or name.endswith(self.local):   # 253: the longest name DNS carries
             return
         for ip in ev.answers:
             self.ip_names[ip] = name
@@ -200,7 +209,9 @@ class Engine:
                 sev = bump(sev)                     # a background program, not a person in a browser
             tech = {"dynamic-dns": "T1568", "tunnel": "T1572", "mining-pool": "T1496", "ip-lookup": "T1016",
                     "chat-api": "T1102", "paste": "T1102", "file-drop": "T1567", "tor-gateway": "T1090.003"}[cat]
-            self._raise(sev, cat, f"{name}: {cat.replace('-', ' ')}", why, ev, name, tech)
+            self._raise(sev, cat, f"{name}: {cat.replace('-', ' ')}", why, ev, name, tech,
+                        confidence="strong" if cat == "mining-pool" else "moderate" if cat in ("dynamic-dns", "tunnel", "tor-gateway")
+                        else "weak", evidence={"name": name, "category": cat})
 
         if not trusted:
             enc = D.encoded_payload(name)
@@ -212,19 +223,20 @@ class Engine:
                 self._raise(sev, "dns-exfil", f"Data hidden in DNS names sent to {base}",
                             f"{n} distinct encoded subdomain{'s' if n > 1 else ''} ({why}): DNS tunneling or exfiltration "
                             f"(dnscat2, iodine and most stealers' DNS channels look like this)", ev, base, "T1048.003",
-                            key=("dns-exfil", base))
-            if sub:
+                            key=("dns-exfil", base), confidence="strong" if n >= 5 else "moderate",
+                            evidence={"encoded_subdomains": n, "latest": name, "strength": round(strength, 2), "signs": why})
+            if sub and len(self.subs[base]) < 200:
                 self.subs[base].add(sub)
                 if len(self.subs[base]) == 200:
                     self._raise("high", "dns-exfil", f"Hundreds of unique names under {base}",
                                 f"{len(self.subs[base])} distinct subdomains: a channel that encodes data in each name",
-                                ev, base, "T1048.003", key=("dns-volume", base))
+                                ev, base, "T1048.003", key=("dns-volume", base), evidence={"distinct_subdomains": len(self.subs[base])})
             if ev.qtype in ("TXT", "NULL", "ANY") and not trusted:
                 self.txt[base] += 1
                 if self.txt[base] == 10:
                     self._raise("high", "dns-c2", f"Repeated {ev.qtype} lookups for {base}",
                                 f"{self.txt[base]} {ev.qtype} queries: commands and payloads ride in TXT records", ev, base, "T1071.004",
-                                key=("txt", base))
+                                key=("txt", base), evidence={"queries": self.txt[base], "qtype": ev.qtype})
             label = base.split(".")[0]
             if D.generated(label):
                 g = D.wordlike(label)
@@ -236,7 +248,9 @@ class Engine:
                     sev = "low"                          # people visit odd names; DGAs run in background programs
                 self._raise(sev, "dga", f"Machine-generated domain names{' from ' + pname if pname else ''}",
                             f"{k} random-looking domain{'s' if k > 1 else ''}, latest {name} (reads like language {g:.1f}/9): domain generation "
-                            f"algorithms let malware find its controller", ev, who, "T1568.002", key=("dga", who))
+                            f"algorithms let malware find its controller", ev, who, "T1568.002", key=("dga", who),
+                            confidence="moderate" if k >= 2 or ev.rcode == "NXDOMAIN" else "weak",
+                            evidence={"names": k, "latest": name, "language_score": round(g, 1), "rcode": ev.rcode})
 
         if ev.rcode == "NXDOMAIN" and not trusted:
             who = pname or "?"
@@ -248,7 +262,8 @@ class Engine:
             if len(distinct) >= 10:
                 self._raise("high", "nx-storm", f"Burst of failed lookups{' from ' + pname if pname else ''}",
                             f"{len(distinct)} different domains that do not exist in two minutes: a DGA looking for its live "
-                            f"controller", ev, who, "T1568.002", key=("nx", who))
+                            f"controller", ev, who, "T1568.002", key=("nx", who),
+                            evidence={"failed_domains": len(distinct), "window_s": 120})
 
         if not trusted and not svc:
             self._contact(ev, f"dns:{base}", base, "lookups of")
@@ -263,17 +278,19 @@ class Engine:
         trusted = bool(name) and D.trusted(name)
         if ev.port in RAT_PORTS and not trusted:
             self._raise("high", "rat-port", f"Connection on the {RAT_PORTS[ev.port]} default port",
-                        f"to {target}: port {ev.port} is the out-of-the-box port of {RAT_PORTS[ev.port]}", ev, target, "T1571")
+                        f"to {target}: port {ev.port} is the out-of-the-box port of {RAT_PORTS[ev.port]}", ev, target, "T1571",
+                        confidence="weak", evidence={"ip": ev.ip, "port": ev.port, "family": RAT_PORTS[ev.port]})
         if pname in LOLBINS and not trusted:
             self._raise("high", "lolbin", f"{pname} is talking to the internet",
-                        f"to {target}: attackers use this built-in Windows program to download and run code", ev, target, "T1218")
+                        f"to {target}: attackers use this built-in Windows program to download and run code", ev, target, "T1218",
+                        evidence={"program": pname, "ip": ev.ip, "port": ev.port})
         if ev.ip in DOH_IPS and ev.port == 443:
             self._doh(ev, ev.ip)
         if self.dns_visible and not name and ev.port not in (53, 853, 123, 3478, 19302) and pname not in BROWSERS:
             self._raise("medium" if odd_location(ev.process) or pname in LOLBINS else "low", "direct-ip",
                         f"Connection to an address no lookup produced",
                         f"to {ev.ip}:{ev.port}: hard-coded addresses are how a lot of malware reaches its controller", ev,
-                        ev.ip, "T1071", key=("direct-ip", pname, ev.ip))
+                        ev.ip, "T1071", key=("direct-ip", pname, ev.ip), confidence="weak", evidence={"ip": ev.ip, "port": ev.port})
         if not trusted:
             self._contact(ev, f"conn:{name or ev.ip}:{ev.port}", target, "connections to")
 
@@ -289,10 +306,14 @@ class Engine:
         if fam:
             name = ev.sni or self.ip_names.get(ev.ip) or ev.ip
             target = f"{name}:{ev.port}"
-            serial = f", serial {ev.serial}" if ev.serial == T.COBALT_STRIKE_SERIAL else ""
+            by_serial = ev.serial == T.COBALT_STRIKE_SERIAL
+            serial = f", serial {ev.serial}" if by_serial else ""
             self._raise("critical", "rat-cert", f"{fam} server certificate on {target}",
                         f"the server presented '{ev.subject}'{serial}: the certificate {fam} generates out of the box, so "
-                        f"this is almost certainly its controller", ev, target, "T1573.002", key=("rat-cert", target))
+                        f"this is almost certainly its controller", ev, target, "T1573.002", key=("rat-cert", target),
+                        confidence="strong", evidence={"family": fam, "subject": ev.subject, "issuer": ev.issuer,
+                                                       "matched": "serial" if by_serial else "name",
+                                                       **({"serial": ev.serial} if by_serial else {})})
 
     def _doh(self, ev, target):
         pname = proc_name(ev.process)
@@ -300,7 +321,8 @@ class Engine:
             return                                       # browsers use DoH on purpose; in a capture the program is unknown
         self._raise("medium", "doh", f"DNS over HTTPS from {pname}",
                     f"to {target}: a program that is not a browser resolving names inside HTTPS, out of sight of the DNS log, "
-                    f"the trap and DNS filtering", ev, target, "T1071.004", key=("doh", pname))
+                    f"the trap and DNS filtering", ev, target, "T1071.004", key=("doh", pname),
+                    evidence={"program": pname, "resolver": target})
 
     def _contact(self, ev, key, target, verb):
         who = proc_name(ev.process) or (str(ev.pid) if ev.pid else "?")
@@ -318,9 +340,11 @@ class Engine:
             return
         cv = statistics.pstdev(gaps) / mean
         if cv <= .2:
-            self._raise("high", "beacon", f"Regular check-ins with {target}",
+            # an open tab polling its site keeps time too; recorded, but not shown by default
+            self._raise("info" if who in BROWSERS else "high", "beacon", f"Regular check-ins with {target}",
                         f"{len(ts)} {verb} {target} every {mean:.0f}s (jitter {cv:.0%}): a beacon calling home on a timer, the "
-                        f"rhythm of a RAT or C2 implant", ev, target, "T1071", key=("beacon", who, key))
+                        f"rhythm of a RAT or C2 implant", ev, target, "T1071", key=("beacon", who, key),
+                        evidence={"contacts": len(ts), "interval_s": round(mean, 1), "jitter": round(cv, 3)})
 
     def summary(self) -> dict:
         out = {s: 0 for s in SEVERITIES}

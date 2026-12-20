@@ -11,10 +11,11 @@ import threading
 import time
 from dataclasses import dataclass
 
-from . import wire
+from . import domains, wire
 from .engine import RANK, Dns, Engine
 
 LOCAL = (".home", ".lan", ".local", ".localdomain", ".internal", ".arpa")
+IN_FLIGHT = 64          # queries handled at once; past that a flood is dropped (clients ask again) instead of a thread each
 
 
 def search_suffixes() -> list[str]:
@@ -58,7 +59,8 @@ class Trap:
         self.suffixes = LOCAL + tuple("." + s for s in search_suffixes())
         self.address = self.sock.getsockname()
         self.lock = threading.Lock()
-        self.blocked: set[str] = set()
+        self.blocked: set[str] = set()      # names, and the domains whose alert covers every name under them
+        self.slots = threading.BoundedSemaphore(IN_FLIGHT)
         self._stop = False
 
     def _forward(self, data: bytes) -> bytes | None:
@@ -100,7 +102,7 @@ class Trap:
             resp, action = wire.reply(data, rcode=3), "answered NXDOMAIN"
         else:
             resp, action = None, "forwarded"
-            if p.mode == "guard" and name.lower() in self.blocked:
+            if p.mode == "guard" and self._blocked(name):
                 resp, action = wire.reply(data, ipv4=p.answer), f"blocked (sinkholed to {p.answer})"
             if resp is None:
                 resp = self._forward(data)
@@ -115,8 +117,11 @@ class Trap:
         ev = Dns(time.time(), name, qtype, answers, rcode, pid, proc)
         with self.lock:
             alerts = self.engine.feed(ev)
-            if p.mode == "guard" and any(RANK[a.severity] <= RANK[p.guard_level] for a in alerts):
-                self.blocked.add(name.lower())
+            flagged = [a for a in self.engine.hit if RANK[a.severity] <= RANK[p.guard_level]]
+            if p.mode == "guard" and flagged:
+                base = domains.registrable(name)
+                # tunnels and exfiltration put new data in every name: block the domain, not the name just seen
+                self.blocked.update(base if a.target == base else name.lower().rstrip(".") for a in flagged)
                 if action == "forwarded":
                     resp, action = wire.reply(data, ipv4=p.answer), f"blocked (sinkholed to {p.answer})"
             self.on_event(ev, alerts, action)
@@ -124,6 +129,16 @@ class Trap:
             self.sock.sendto(resp, client)
         except OSError:
             pass
+
+    def _blocked(self, name: str) -> bool:
+        name = name.lower().rstrip(".")
+        return name in self.blocked or domains.registrable(name) in self.blocked
+
+    def _handle(self, data: bytes, client) -> None:
+        try:
+            self.handle(data, client)
+        finally:
+            self.slots.release()
 
     def serve(self, until: float | None = None) -> None:
         self.sock.settimeout(.5)
@@ -136,7 +151,8 @@ class Trap:
                 continue
             except OSError:
                 break
-            threading.Thread(target=self.handle, args=(data, client), daemon=True).start()
+            if self.slots.acquire(blocking=False):
+                threading.Thread(target=self._handle, args=(data, client), daemon=True).start()
 
     def stop(self) -> None:
         self._stop = True
