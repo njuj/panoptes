@@ -5,7 +5,8 @@
 ### Security
 - Captures are read one packet at a time. Before, the whole file was loaded (a 50 MB pcap held 50 MB, a
   45 MB domain list 182 MB); now peak memory no longer grows with the file. A packet or block length that
-  runs past the end of the file ends the read with a note instead of a guess.
+  runs past the end of the file ends the read with a note instead of a guess, and a packet or block over
+  16 MB (one claiming 100 MB was read whole, twice for pcapng) is skipped and noted.
 - pcapng: an interface block too short to hold a link type, or an `if_tsresol` option cut before its value,
   raised `struct.error` / `IndexError` and ended the run with a traceback. The damaged interface is now
   skipped with its packets, and the rest of the capture is read.
@@ -54,7 +55,8 @@
 
 ### Known limitations
 - Guard mode forwards a name before it is judged: a verdict needs the lookup, so the first one or two
-  queries of a tunnel and every new DGA name still reach the upstream resolver.
+  queries of a tunnel and every new DGA name still reach the upstream resolver. Anyone who can query the trap can get a
+  domain blocked for everyone on it by sending tunnel-shaped names under it.
 - In a capture the program behind a connection is unknown, so a browser tab polling a site on a timer is
   still a `high` beacon there.
 - Connections followed for TLS count every TCP connection that carried data and has not closed; a capture

@@ -92,6 +92,20 @@ class Captures(Files):
         tracemalloc.stop()
         self.assertLess(peak, 2 * 2**20)
 
+    def test_an_oversized_record_is_skipped_not_read(self):
+        dns = S.udp("10.0.0.1", 5000, "10.0.0.2", 53, wire.query("victim.duckdns.org"))
+        big = 17 << 20
+        data = (pcap([]) + struct.pack("<IIII", 1, 0, big, big) + bytes(big)
+                + struct.pack("<IIII", 2, 0, len(dns), len(dns)) + dns)
+        p = self.file("oversized.pcap", data)
+        tracemalloc.start()
+        evs, notes = self.read(p)
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        self.assertEqual([e.name for e in evs], ["victim.duckdns.org"])
+        self.assertIn("claims 17,825,792 bytes: skipped", notes[0])
+        self.assertLess(peak, 2 * 2**20)
+
     def test_open_tls_connections_are_bounded(self):
         hello = b"\x16\x03\x01\x02\x00"
         frames = [tcp("10.0.1.%d" % (i % 250), 1024 + i, "203.0.113.5", 443, 1, hello) for i in range(300)]

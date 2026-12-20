@@ -21,6 +21,7 @@ class SourceError(ValueError):
 
 
 PCAP_MAGIC = (b"\xd4\xc3\xb2\xa1", b"\xa1\xb2\xc3\xd4", b"\x4d\x3c\xb2\xa1", b"\xa1\xb2\x3c\x4d")
+MAX_RECORD = 16 << 20      # one packet or block; real ones are at most a few hundred KB
 MAX_FLOWS = 50_000          # TCP connections followed at once; about 30 MB when every one is left open
 
 
@@ -81,11 +82,17 @@ def _frames(path: Path, notes: list) -> Iterator[tuple[float, int, bytes]]:
                     notes.append(f"the capture ends inside a packet header at byte {f.tell() - len(rec):,}")
                     return
                 sec, frac, incl, _ = struct.unpack_from(e + "IIII", rec)
-                left = size - f.tell()
-                yield sec + frac / (1e9 if nano else 1e6), link, f.read(min(incl, left))
+                at, left = f.tell() - 16, size - f.tell()
                 if incl > left:                                  # cut short, or a forged length: nothing after it can be trusted
-                    notes.append(f"a packet at byte {f.tell() - 16 - left:,} claims {incl:,} bytes, more than the file has left")
+                    notes.append(f"a packet at byte {at:,} claims {incl:,} bytes, more than the file has left")
+                    if incl <= MAX_RECORD:
+                        yield sec + frac / (1e9 if nano else 1e6), link, f.read(left)
                     return
+                if incl > MAX_RECORD:
+                    notes.append(f"a packet at byte {at:,} claims {incl:,} bytes: skipped")
+                    f.seek(incl, os.SEEK_CUR)
+                    continue
+                yield sec + frac / (1e9 if nano else 1e6), link, f.read(incl)
             return
         if magic != b"\x0a\x0d\x0d\x0a":
             raise SourceError(f"{path.name}: not a pcap or pcapng capture")
@@ -103,6 +110,10 @@ def _frames(path: Path, notes: list) -> Iterator[tuple[float, int, bytes]]:
             if blen < 12 or blen - 12 > size - f.tell():
                 notes.append(f"a block at byte {f.tell() - 12:,} has an impossible length ({blen:,})")
                 return
+            if blen > MAX_RECORD:
+                notes.append(f"a block at byte {f.tell() - 12:,} claims {blen:,} bytes: skipped")
+                f.seek(blen - 12, os.SEEK_CUR)
+                continue
             body = (block[8:] + f.read(blen - 12))[:-4]
             if btype == 1:                                           # interface description
                 if len(body) < 8:

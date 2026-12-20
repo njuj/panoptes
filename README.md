@@ -123,7 +123,7 @@ The evidence is what was measured: a beacon's contact count, interval and jitter
 - **Dictionary-word DGAs read like language and pass.** A beacon with very high jitter (over 20%) also passes. These are heuristics; they show you where to look.
 - **TLS 1.3 encrypts the certificate,** so `rat-cert` needs TLS 1.2 or older (AsyncRAT and its forks use .NET's SslStream, which still negotiates 1.2 on many systems). Encrypted Client Hello hides the server name too; it is still rare outside Cloudflare.
 - **Live mode watches TCP only;** UDP flows other than DNS are not followed.
-- **Guard mode judges a name after forwarding it,** because the verdict needs the lookup: the first one or two queries of a DNS tunnel, and each new DGA name, still reach the upstream resolver. After that, a tunnel's whole domain is blocked.
+- **Guard mode judges a name after forwarding it,** because the verdict needs the lookup: the first one or two queries of a DNS tunnel, and each new DGA name, still reach the upstream resolver. After that, a tunnel's whole domain is blocked. Anyone who can query the trap can also get a domain blocked for everyone on it, by asking for names that look like a tunnel under it.
 - **In a capture the program is unknown,** so a browser tab polling a site on a timer is still a `high` beacon there.
 - **The trap answers anyone who can reach it.** It listens on `127.0.0.1` unless told otherwise; with `--listen` on a network address, forward and guard mode make it an open resolver for that network, so keep it off the internet.
 
@@ -137,6 +137,7 @@ The evidence is what was measured: a beacon's contact count, interval and jitter
   | limit | value |
   |---|---|
   | memory for a capture or log file | one packet or line at a time, not the file (a 50 MB pcap: under 1 MB; before 0.3.0, 50 MB) |
+  | one packet or pcapng block | 16 MB; a bigger one is skipped and noted (a record claiming 100 MB was read whole before) |
   | a DNS name | 255 bytes on the wire, compression pointers followed (at most 11 deep); longer names are refused and ignored by the rules |
   | TCP connections followed for TLS at once | 50,000 (200,000 never-closed connections: 30 MB; before, 134 MB); let go at FIN or RST |
   | one TLS handshake | 128 KB, with up to 256 segments kept while a gap fills |
