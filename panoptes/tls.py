@@ -42,7 +42,7 @@ def family(subject: str | None, issuer: str | None, serial: int | None) -> str |
     return next((fam for needle, fam in KNOWN_CERTS if needle in text), None)
 
 
-# ── DER, just enough for an X.509 name ────────────────────────────────────────
+# DER, just enough for an X.509 name
 
 def _tlv(b: bytes, i: int) -> tuple[int, bytes, int]:
     if i + 2 > len(b):
@@ -90,7 +90,7 @@ def parse_cert(der: bytes) -> Cert:
     return Cert(_name(parts[4][1]), _name(parts[2][1]), int.from_bytes(parts[0][1], "big", signed=True))
 
 
-# ── handshake messages ───────────────────────────────────────────────────────
+# handshake messages
 
 def sni(hello: bytes) -> str | None:
     """The server name in a ClientHello body."""

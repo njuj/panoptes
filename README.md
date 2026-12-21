@@ -16,22 +16,22 @@
 ```text
 $ panoptes analyze tests/fixtures/tls.pcap -v
 14:42:07  TLS  -                      203.0.113.66:6606 certificate CN=AsyncRAT Server
-14:42:07  ✖ CRITICAL AsyncRAT server certificate on 203.0.113.66:6606  T1573.002
-            └ the server presented 'CN=AsyncRAT Server': the certificate AsyncRAT generates out of the box, so this is almost certainly its controller
+14:42:07  CRITICAL AsyncRAT server certificate on 203.0.113.66:6606  T1573.002
+          └ the server presented 'CN=AsyncRAT Server': the certificate AsyncRAT generates out of the box, so this is almost certainly its controller
 14:42:12  TLS  -                      203.0.113.80:443 hello cdn.update-check.net
 14:42:12  TLS  -                      203.0.113.80:443 certificate O=cobaltstrike, OU=AdvancedPenTesting, CN=Major Cobalt Strike
-14:42:12  ✖ CRITICAL Cobalt Strike server certificate on cdn.update-check.net:443  T1573.002
-            └ the server presented 'O=cobaltstrike, OU=AdvancedPenTesting, CN=Major Cobalt Strike', serial 146473198: the certificate Cobalt Strike generates out of the box, so this is almost certainly its controller
+14:42:12  CRITICAL Cobalt Strike server certificate on cdn.update-check.net:443  T1573.002
+          └ the server presented 'O=cobaltstrike, OU=AdvancedPenTesting, CN=Major Cobalt Strike', serial 146473198: the certificate Cobalt Strike generates out of the box, so this is almost certainly its controller
 14:42:17  TLS  -                      198.51.100.10:443 hello wiki.example.com
 14:42:17  TLS  -                      198.51.100.10:443 certificate CN=wiki.example.com, O=Example Intranet
 14:42:22  TLS  -                      198.51.100.77:443 hello victim-pc.duckdns.org
-14:42:22  ✖ HIGH     victim-pc.duckdns.org: dynamic dns  T1568
-            └ dynamic DNS: a free name that follows a home IP, the classic address of a RAT's controller
+14:42:22  HIGH     victim-pc.duckdns.org: dynamic dns  T1568
+          └ dynamic DNS: a free name that follows a home IP, the classic address of a RAT's controller
 
- panoptes v0.3.0  ·  1 file(s)  ·  10 events  ·  0s
-   ✖ CRITICAL AsyncRAT server certificate on 203.0.113.66:6606
-   ✖ CRITICAL Cobalt Strike server certificate on cdn.update-check.net:443
-   ✖ HIGH     victim-pc.duckdns.org: dynamic dns
+ panoptes v0.3.1  ·  1 file(s)  ·  10 events  ·  0s
+   CRITICAL AsyncRAT server certificate on 203.0.113.66:6606
+   CRITICAL Cobalt Strike server certificate on cdn.update-check.net:443
+   HIGH     victim-pc.duckdns.org: dynamic dns
  2 critical  ·  1 high
 ```
 
@@ -45,13 +45,13 @@ $ panoptes trap --guard -v
 
 14:55:01  DNS  nslookup.exe     github.com A → 20.233.83.145
 14:55:01  DNS  nslookup.exe     victim-pc.duckdns.org A → NXDOMAIN  [blocked (sinkholed to 127.0.0.1)]
-14:55:01  ✖ HIGH     victim-pc.duckdns.org: dynamic dns  nslookup.exe (pid 9624)  T1568
-            └ dynamic DNS: a free name that follows a home IP, the classic address of a RAT's controller
-14:55:01  ✖ CRITICAL pool.supportxmr.com: mining pool  nslookup.exe (pid 13720)  T1496
-14:55:02  ✖ HIGH     Data hidden in DNS names sent to exfil-test.net  nslookup.exe (pid 9644)  T1048.003
-            └ 1 distinct encoded subdomain (a 50-character label, hex-encoded): DNS tunneling or exfiltration
-14:55:02  ✖ HIGH     Machine-generated domain names from nslookup.exe  nslookup.exe (pid 10548)  T1568.002
-            └ 1 random-looking domain, latest qxzvbnmkwprtyl.com (reads like language 2.9/9)
+14:55:01  HIGH     victim-pc.duckdns.org: dynamic dns  nslookup.exe (pid 9624)  T1568
+          └ dynamic DNS: a free name that follows a home IP, the classic address of a RAT's controller
+14:55:01  CRITICAL pool.supportxmr.com: mining pool  nslookup.exe (pid 13720)  T1496
+14:55:02  HIGH     Data hidden in DNS names sent to exfil-test.net  nslookup.exe (pid 9644)  T1048.003
+          └ 1 distinct encoded subdomain (a 50-character label, hex-encoded): DNS tunneling or exfiltration
+14:55:02  HIGH     Machine-generated domain names from nslookup.exe  nslookup.exe (pid 10548)  T1568.002
+          └ 1 random-looking domain, latest qxzvbnmkwprtyl.com (reads like language 2.9/9)
 ```
 
 That was a real run on Windows: real lookups, real answers, and the program behind each one identified from the socket that asked.

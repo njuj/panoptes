@@ -17,7 +17,6 @@ from .engine import RANK, SEVERITIES, Alert, Conn, Dns, Engine, Tls, public_ip
 
 LOCAL_SUFFIXES = (".home", ".lan", ".local", ".localdomain", ".internal", ".arpa")
 
-ICON = {"critical": "✖", "high": "✖", "medium": "⚠", "low": "•", "info": "·"}
 COLOR = {"critical": "1;31", "high": "31", "medium": "33", "low": "36", "info": "2"}
 # control characters, and the format characters that reorder or hide text (bidi overrides, zero-width), in names,
 # certificates and paths: shown as escapes so they cannot repaint the terminal or disguise what is printed
@@ -88,9 +87,9 @@ class Out:
         p = self.p
         who = f"  {clean(os.path.basename(a.process))}" + (f" (pid {a.pid})" if a.pid else "") if a.process else ""
         tech = f"  {a.technique}" if a.technique else ""
-        print(f"{p(self.clock(a.last), '2')}  {p(f'{ICON[a.severity]} {a.severity.upper():<8}', COLOR[a.severity])} "
+        print(f"{p(self.clock(a.last), '2')}  {p(f'{a.severity.upper():<8}', COLOR[a.severity])} "
               f"{p(clean(a.title), '1')}{p(who, '36')}{p(tech, '35')}", flush=True)
-        print(p(f"            └ {clean(a.detail)}", "2"), flush=True)
+        print(p(f"          └ {clean(a.detail)}", "2"), flush=True)
 
     def summary(self, engine: Engine, elapsed: float, header: str):
         if self.args.json:
@@ -101,12 +100,12 @@ class Out:
         print()
         print(p(f" panoptes v{__version__}", "1;36") + p(f"  ·  {header}  ·  {engine.events:,} events  ·  {elapsed:.0f}s", "2"))
         if not shown:
-            print(p(" ✔ nothing suspicious seen", "1;32"))
+            print(p(" nothing suspicious seen", "1;32"))
             return
         for a in shown[:40]:
             who = clean(os.path.basename(a.process)) if a.process else ""
             times = f"×{a.count}" if a.count > 1 else ""
-            print((f"   {p(f'{ICON[a.severity]} {a.severity.upper():<8}', COLOR[a.severity])} {clean(a.title)}  "
+            print((f"   {p(f'{a.severity.upper():<8}', COLOR[a.severity])} {clean(a.title)}  "
                    f"{p(who, '36')} {p(times, '2')}").rstrip())
         counts = engine.summary()
         print(p(" " + "  ·  ".join(f"{counts[s]} {s}" for s in SEVERITIES if counts[s]), "1"))
@@ -204,7 +203,7 @@ def main(argv: list[str] | None = None) -> int:
         if not args.json:
             print(p(f" panoptes v{__version__}", "1;36") + p("  ·  watching this machine  ·  Ctrl+C to stop", "2"))
             if not live.dns:
-                print(p(" ⚠ DNS lookups are not visible yet: connections only. Run `panoptes enable-dns-log` once as "
+                print(p(" DNS lookups are not visible yet: connections only. Run `panoptes enable-dns-log` once as "
                         "administrator to see every lookup and the program behind it.", "33"))
             print()
         try:

@@ -147,7 +147,7 @@ class Engine:
         self.new: list[Alert] = []                                  # raised or made worse by the last event
         self.hit: list[Alert] = []                                  # every alert the last event counted towards
 
-    # ── bookkeeping ──────────────────────────────────────────────────────────
+    # bookkeeping
     def _raise(self, sev, rule, title, detail, ev, target, technique=None, key=None, confidence="moderate", evidence=None):
         proc = ev.process or (f"pid {ev.pid}" if ev.pid else None)
         evidence = dict(evidence or {})
@@ -186,7 +186,7 @@ class Engine:
             self._conn(ev)
         return self.new
 
-    # ── DNS ──────────────────────────────────────────────────────────────────
+    # DNS
     def _dns(self, ev: Dns):
         name = ev.name.lower().rstrip(".")
         if not name or "." not in name or len(name) > 253 or name.endswith(self.local):   # 253: the longest name DNS carries
@@ -268,7 +268,7 @@ class Engine:
         if not trusted and not svc:
             self._contact(ev, f"dns:{base}", base, "lookups of")
 
-    # ── connections ──────────────────────────────────────────────────────────
+    # connections
     def _conn(self, ev: Conn):
         if not public_ip(ev.ip):
             return
@@ -294,7 +294,7 @@ class Engine:
         if not trusted:
             self._contact(ev, f"conn:{name or ev.ip}:{ev.port}", target, "connections to")
 
-    # ── TLS (captures) ───────────────────────────────────────────────────────
+    # TLS (captures)
     def _tls(self, ev: Tls):
         if ev.sni and not ev.subject:
             # the name a client asked a server for: every name rule applies, even when the lookup itself was hidden

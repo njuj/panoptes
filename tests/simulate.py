@@ -57,7 +57,7 @@ def beacon(start: float, every: float, n: int, jitter: float = 0.0, seed: int = 
     return [start + i * every + r.uniform(-jitter, jitter) * every for i in range(n)]
 
 
-# ── a capture file, written byte by byte ──────────────────────────────────────
+# a capture file, written byte by byte
 
 def _ipv4(src: str, dst: str, proto: int, payload: bytes) -> bytes:
     import ipaddress

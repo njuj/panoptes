@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.1
+
+### Output
+- Text output: the severity symbols (heavy X, check mark, warning sign, bullet) are gone; the severity word
+  carries the level, and the detail line under an alert moves two columns left to stay under it. JSON output is
+  unchanged.
+
 ## 0.3.0
 
 ### Security

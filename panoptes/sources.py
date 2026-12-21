@@ -25,7 +25,7 @@ MAX_RECORD = 16 << 20      # one packet or block; real ones are at most a few hu
 MAX_FLOWS = 50_000          # TCP connections followed at once; about 30 MB when every one is left open
 
 
-# ── packets ──────────────────────────────────────────────────────────────────
+# packets
 
 def _l3(link: int, data: bytes) -> bytes | None:
     """The IP packet inside a frame of the given link type."""
@@ -230,7 +230,7 @@ def from_capture(path: Path, notes: list | None = None) -> Iterator[Dns | Conn |
     yield from sorted(syns.values(), key=lambda c: c.ts)            # connections that never sent data
 
 
-# ── logs ─────────────────────────────────────────────────────────────────────
+# logs
 
 def _lines(path: Path):
     with path.open(encoding="utf-8", errors="replace") as f:
