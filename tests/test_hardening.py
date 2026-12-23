@@ -69,6 +69,17 @@ class Files(unittest.TestCase):
         return list(sources.read(p, notes)), notes
 
 
+class ExitCodes(Files):
+    def test_exit_codes_as_the_readme_says(self):
+        names = self.file("names.txt", "kira-lab-c2.duckdns.org\n")
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli_mod.main(["analyze", "--json", "--no-color", str(names), str(self.dir / "nope.pcap")])
+        self.assertEqual(code, 2)                                   # one file could not be read
+        self.assertIn('"rule": "dynamic-dns"', out.getvalue())     # the other's alerts are still printed
+        self.assertIn("nope.pcap", err.getvalue())
+
+
 class Captures(Files):
     def test_damaged_interface_blocks_are_skipped(self):
         dns = S.udp("10.0.0.1", 5000, "10.0.0.2", 53, wire.query("victim.duckdns.org"))
