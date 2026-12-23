@@ -32,6 +32,13 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: engine, captures and the DNS trap
         run: python -m unittest discover -s tests -v
+      - name: install, then run the installed CLI
+        # bash -e, one command per line, not the Windows default pwsh: pwsh fails a step only on its last command's
+        # exit code, and bash -e ignores a failure before &&
+        shell: bash
+        run: |
+          pip install .
+          panoptes --version
 
   windows-live:
     # GitHub's Windows runners are administrators: switch on the DNS Client log and watch real lookups
