@@ -340,8 +340,6 @@ def read(path: Path, notes: list | None = None) -> Iterator[Dns | Conn | Tls]:
         head = f.read(4096)
     if head[:4] in PCAP_MAGIC or head[:4] == b"\x0a\x0d\x0d\x0a":
         return from_capture(path, notes)
-    if b"\0" in head:                  # a damaged capture or another binary file: never read it as a list of names
-        raise SourceError(f"{path.name}: not a capture, Zeek log, saved events or list of names (binary data)")
     if not head and notes is not None:
         notes.append("the file is empty")
     text = head.decode("utf-8", errors="replace")
@@ -349,4 +347,6 @@ def read(path: Path, notes: list | None = None) -> Iterator[Dns | Conn | Tls]:
         return from_zeek(path, notes)
     if text.lstrip().startswith("{"):
         return from_jsonl(path, notes)
+    if b"\0" in head:                  # a damaged capture or another binary file: never read it as a list of names
+        raise SourceError(f"{path.name}: not a capture, Zeek log, saved events or list of names (binary data)")
     return from_list(path)

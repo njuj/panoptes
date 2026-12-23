@@ -116,6 +116,16 @@ class Captures(Files):
                 self.assertIn("binary data", err.getvalue())
                 self.assertNotIn('"rule"', out.getvalue())          # no alert from the bytes
 
+    def test_a_nul_byte_in_a_zeek_log_or_saved_events_does_not_refuse_the_file(self):
+        # the binary-data check guards only the list of names: with it first, these whole files were refused
+        zeek = b"#separator \\x09\n#fields\tts\tquery\n1.0\tbad\0.duckdns.org\n2.0\tvictim.duckdns.org\n"
+        saved = (b'{"kind": "dns", "ts": 1.0, "name": "bad\0.duckdns.org"}\n'      # a raw NUL: that line is skipped
+                 b'{"kind": "dns", "ts": 2.0, "name": "victim.duckdns.org"}\n')
+        for name, data in (("dns.log", zeek), ("events.jsonl", saved)):
+            with self.subTest(name):
+                evs, _ = self.read(self.file(name, data))
+                self.assertIn("victim.duckdns.org", [e.name for e in evs])
+
     def test_a_forged_packet_length_ends_the_capture_with_a_note(self):
         good = S.lookup_frames(1.0, "victim.duckdns.org", "203.0.113.9", 1)
         data = S.pcap(good) + struct.pack("<IIII", 2, 0, 0xFFFFFFF0, 0xFFFFFFF0) + b"x" * 64
