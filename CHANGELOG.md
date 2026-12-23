@@ -3,6 +3,9 @@
 ## Unreleased
 
 ### Security
+- Names, addresses and notes in text output also escape lone surrogates (they printed as `?`) and code points
+  unassigned in the running Python's Unicode (category Cn, for example U+2065), which a newer Unicode may make
+  format characters. Private-use characters stay as they are. JSON output already escaped both.
 - The trap took the first datagram that reached its forwarding socket as the upstream's answer, from any address
   or port, with any id. Someone who could guess the port could answer a forwarded query in the upstream's place
   for every machine using the trap. The socket is now connected to the upstream and an answer must carry the

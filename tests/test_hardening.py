@@ -219,6 +219,16 @@ class Output(Files):
         self.assertIn("8.8.4.4\\x1b[31m:443", r.stdout)
         self.assertIn("\\U000e0041", r.stdout)
 
+    def test_unassigned_and_surrogate_code_points_are_escaped(self):
+        # U+0378 and U+2065 are unassigned (Cn) in Unicode 15-17 (Python 3.12-3.15): a newer Unicode may make them
+        # format characters; a lone surrogate would print as "?"; U+E000 is private use (Co) and stays
+        from panoptes.cli import clean
+        self.assertEqual(clean("a\u0378b\u2065c\ud800d\ue000e"), "a\\u0378b\\u2065c\\ud800d\ue000e")
+        p = self.file("names.txt", "x\u2065y.duckdns.org\n")
+        r = cli("analyze", str(p), "-v", "--no-color")
+        self.assertNotIn("\u2065", r.stdout)
+        self.assertIn("x\\u2065y.duckdns.org", r.stdout)
+
     def test_bad_lines_are_skipped_and_counted(self):
         jsonl = self.file("ev.jsonl", '{"kind": "dns", "ts": 1, "name": "a.duckdns.org"}\n{"kind": "dns", "ts": 2, "nmae": "x"}\n'
                                       '{"kind": "conn", "ts": 3, "ip": "203.0.113.9", "port": [1]}\nnot json\n'

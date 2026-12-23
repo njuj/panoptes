@@ -20,7 +20,9 @@ LOCAL_SUFFIXES = (".home", ".lan", ".local", ".localdomain", ".internal", ".arpa
 COLOR = {"critical": "1;31", "high": "31", "medium": "33", "low": "36", "info": "2"}
 # control characters, and the format characters that reorder or hide text (bidi overrides, zero-width), in names,
 # certificates and paths: shown as escapes so they cannot repaint the terminal or disguise what is printed
-UNSAFE = ("Cc", "Cf", "Zl", "Zp")      # control, format (bidi, zero-width, tags) and line/paragraph separators
+# control, format (bidi, zero-width, tags), line/paragraph separators, lone surrogates, and code points unassigned
+# in this Python's Unicode (a newer Unicode may make one a format character); private use (Co) stays as it is
+UNSAFE = frozenset(("Cc", "Cf", "Zl", "Zp", "Cs", "Cn"))
 
 
 def clean(text) -> str:
