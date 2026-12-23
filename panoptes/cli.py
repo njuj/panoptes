@@ -6,9 +6,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import sys
 import time
+import unicodedata
 from dataclasses import asdict
 from pathlib import Path
 
@@ -20,11 +20,12 @@ LOCAL_SUFFIXES = (".home", ".lan", ".local", ".localdomain", ".internal", ".arpa
 COLOR = {"critical": "1;31", "high": "31", "medium": "33", "low": "36", "info": "2"}
 # control characters, and the format characters that reorder or hide text (bidi overrides, zero-width), in names,
 # certificates and paths: shown as escapes so they cannot repaint the terminal or disguise what is printed
-UNSAFE = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
+UNSAFE = ("Cc", "Cf", "Zl", "Zp")      # control, format (bidi, zero-width, tags) and line/paragraph separators
 
 
 def clean(text) -> str:
-    return UNSAFE.sub(lambda m: f"\\x{ord(m[0]):02x}" if ord(m[0]) < 256 else f"\\u{ord(m[0]):04x}", str(text))
+    return "".join(c if unicodedata.category(c) not in UNSAFE else f"\\x{ord(c):02x}" if ord(c) < 256
+                   else f"\\u{ord(c):04x}" if ord(c) < 0x10000 else f"\\U{ord(c):08x}" for c in str(text))
 
 
 def _paint(enabled: bool):
@@ -66,7 +67,7 @@ class Out:
         if isinstance(ev, Conn) and not public_ip(ev.ip):
             return
         if isinstance(ev, Tls):
-            addr = f"[{ev.ip}]:{ev.port}" if ":" in ev.ip else f"{ev.ip}:{ev.port}"
+            addr = clean(f"[{ev.ip}]:{ev.port}" if ":" in ev.ip else f"{ev.ip}:{ev.port}")
             what = clean(f"certificate {ev.subject}" if ev.subject else f"hello {ev.sni}")
             line = f"{p(self.clock(ev.ts), '2')}  {p('TLS ', '34')} {who:<22} {addr} {what}"
         elif isinstance(ev, Dns):
@@ -74,7 +75,7 @@ class Out:
             line = (f"{p(self.clock(ev.ts), '2')}  {p('DNS ', '36')} {who:<22} {clean(ev.name)} {p(clean(ev.qtype), '2')} → "
                     f"{clean(ans)}")
         else:
-            addr = f"[{ev.ip}]:{ev.port}" if ":" in ev.ip else f"{ev.ip}:{ev.port}"
+            addr = clean(f"[{ev.ip}]:{ev.port}" if ":" in ev.ip else f"{ev.ip}:{ev.port}")
             line = f"{p(self.clock(ev.ts), '2')}  {p('CONN', '35')} {who:<22} {addr}"
         print(line + (p(f"  [{action}]", "33") if action and action != "forwarded" else ""), flush=True)
 
@@ -187,7 +188,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"panoptes: {clean(e)}", file=sys.stderr)
                 failed = True                            # the other files are still read
             for note in notes:
-                print(f"panoptes: {clean(path.name)}: {note}", file=sys.stderr)
+                print(f"panoptes: {clean(path.name)}: {clean(note)}", file=sys.stderr)
         out.summary(engine, time.time() - started, f"{len(args.files)} file(s)")
         return 2 if failed else _exit(engine, args)
 

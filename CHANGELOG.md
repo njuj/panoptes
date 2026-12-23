@@ -8,6 +8,10 @@
   for every machine using the trap. The socket is now connected to the upstream and an answer must carry the
   query's id and question; others are ignored until the real answer or the 3-second timeout. Answers up to 64 KB
   are read (4 KB before, which cut large EDNS answers).
+- `-v` printed a connection's or TLS handshake's address as given, and a saved event file (`--save` format) can
+  hold any text there: an escape sequence in it reached the terminal. Addresses and reader notes now pass the
+  same escaping as names, which now covers every control, format (tags, U+2028/U+2029 too) and separator
+  character, not a fixed list.
 
 ## 0.3.1
 

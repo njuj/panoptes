@@ -15,6 +15,7 @@ import tempfile
 import threading
 import time
 import tracemalloc
+import unicodedata
 import unittest
 from pathlib import Path
 
@@ -204,6 +205,19 @@ class Output(Files):
         self.assertNotIn("\u202e", r.stdout)
         self.assertIn("evil\\u202emoc.duckdns.org", r.stdout)
         self.assertIn("x\\x1b]0;owned\\x07\\x1b[8m.duckdns.org", r.stdout)
+
+    def test_saved_events_cannot_drive_the_terminal(self):
+        # every field of a saved event is the saver's to choose, addresses included
+        events = [{"kind": "conn", "ts": 1000.0, "ip": "8.8.8.8\x1b]0;forged\x07\x1b[2J", "port": 443},
+                  {"kind": "tls", "ts": 1001.0, "ip": "8.8.4.4\x1b[31m", "port": 443, "sni": "a\u2028b.example"},
+                  {"kind": "dns", "ts": 1002.0, "name": "x\u2029y\U000e0041.duckdns.org", "answers": ["8.8.8.8"]}]
+        p = self.file("ev.jsonl", "".join(json.dumps(e) + "\n" for e in events))
+        r = cli("analyze", str(p), "-v", "--no-color")
+        bad = {f"U+{ord(c):04X}" for c in r.stdout + r.stderr if c not in "\n\t" and unicodedata.category(c) in
+               ("Cc", "Cf", "Zl", "Zp")}
+        self.assertEqual(bad, set())
+        self.assertIn("8.8.4.4\\x1b[31m:443", r.stdout)
+        self.assertIn("\\U000e0041", r.stdout)
 
     def test_bad_lines_are_skipped_and_counted(self):
         jsonl = self.file("ev.jsonl", '{"kind": "dns", "ts": 1, "name": "a.duckdns.org"}\n{"kind": "dns", "ts": 2, "nmae": "x"}\n'
