@@ -2,7 +2,10 @@
 
 Every input here is synthetic and built in memory; nothing talks to the network (the trap's upstream is replaced)."""
 
+import contextlib
+import io
 import json
+import random
 import os
 import socket
 import struct
@@ -21,7 +24,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 import simulate as S  # noqa: E402
 from make_tls_capture import tcp  # noqa: E402
-from panoptes import domains as D, sources, trap as trap_mod, wire  # noqa: E402
+from panoptes import cli as cli_mod, domains as D, sources, trap as trap_mod, wire  # noqa: E402
 from panoptes.engine import Conn, Dns, Engine  # noqa: E402
 from panoptes.trap import Policy, Trap  # noqa: E402
 
@@ -116,6 +119,53 @@ class Captures(Files):
         closed = [tcp("10.0.1.%d" % (i % 250), 1024 + i, "203.0.113.5", 443, 1, hello, flags=0x19) for i in range(300)]
         _, notes = self.read(self.file("closed.pcap", pcap(closed)))    # FIN with the data: each one is let go
         self.assertEqual(notes, [])
+
+
+class SeededDamage(Files):
+    """Seeded random damage to captures and saved events. `analyze` catches OSError and SourceError per file;
+    anything else would end the run, so nothing else may come out of the readers, the engine or the output."""
+
+    def analyze(self, p):
+        for extra in ([], ["--json"], ["-v"]):
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertIn(cli_mod.main(["analyze", str(p), "--no-color", *extra]), (0, 1, 2))
+
+    def test_damaged_captures(self):
+        rnd = random.Random(34)
+        dns = S.pcap(S.lookup_frames(1000.0, "victim.duckdns.org", "8.8.8.8", 7) +
+                     [(1001.0, S.syn("192.168.1.20", 50001, "8.8.8.8", 443))])
+        for good in (dns, (ROOT / "tests" / "fixtures" / "tls.pcap").read_bytes()):
+            for _ in range(150):
+                data = bytearray(good[:rnd.randrange(len(good) + 1)] if rnd.random() < .2 else good)
+                for _ in range(rnd.randrange(1, 30)):
+                    if data:
+                        data[rnd.randrange(len(data))] = rnd.randrange(256)
+                self.analyze(self.file("x.pcap", bytes(data)))
+
+    def test_saved_events_with_extreme_values(self):
+        rnd = random.Random(35)
+        pick = {"num": [0, -1, 1e18, -1e18, 2 ** 63, 1e308, 253402300800, -62135596801, 1000.5],
+                "int": [0, -1, 65536, 2 ** 64, 443, 53, 4444],
+                "str": ["", ".", "a" * 300, "x." * 130, "victim.duckdns.org", "\x1b[2J.example", "xn--zz", "8.8.8.8",
+                        "::1", "999.1.1.1", "\u4f8b\u3048.jp", "a..b", "-.example.com"]}
+        kinds = {"dns": {"ts": "num", "name": "str", "qtype": "str", "rcode": "str", "pid": "int", "process": "str"},
+                 "conn": {"ts": "num", "ip": "str", "port": "int", "proto": "str", "pid": "int", "process": "str"},
+                 "tls": {"ts": "num", "ip": "str", "port": "int", "sni": "str", "subject": "str", "issuer": "str",
+                         "serial": "int"}}
+        read = 0
+        for _ in range(80):
+            lines = []
+            for _ in range(rnd.randrange(1, 40)):
+                kind = rnd.choice(list(kinds))
+                ev = {f: rnd.choice(pick[t]) for f, t in kinds[kind].items()
+                      if f in ("ts", "name", "ip", "port") or rnd.random() < .9}
+                if kind == "dns":
+                    ev["answers"] = [rnd.choice(pick["str"]) for _ in range(rnd.randrange(3))]
+                lines.append(json.dumps({**ev, "kind": kind}))
+            p = self.file("e.jsonl", "\n".join(lines) + "\n")
+            read += len(self.read(p)[0])
+            self.analyze(p)
+        self.assertGreater(read, 1000)                 # most events are well formed: the engine sees them
 
 
 class DnsWire(unittest.TestCase):
