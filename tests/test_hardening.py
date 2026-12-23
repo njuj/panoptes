@@ -90,6 +90,19 @@ class ExitCodes(Files):
         self.assertIn('"rule": "dynamic-dns"', out.getvalue())     # the other's alerts are still printed
         self.assertIn("nope.pcap", err.getvalue())
 
+    def test_json_alerts_name_the_file_they_came_from(self):
+        # an alert line from analyze said nothing of which input raised it; "source" is additive
+        a = self.file("a.txt", "kira-lab-c2.duckdns.org\n")
+        b = self.file("b.txt", "pool.supportxmr.com\n")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            cli_mod.main(["analyze", "--json", "--no-color", "--min-severity", "info", str(a), str(b)])
+        alerts = [json.loads(l) for l in out.getvalue().splitlines() if l.startswith("{")]
+        by_rule = {x["rule"]: x for x in alerts}
+        self.assertEqual(by_rule["dynamic-dns"]["source"], str(a))
+        self.assertTrue(any(x["source"] == str(b) for x in alerts), alerts)
+        self.assertTrue(all(x["schema_version"] == 2 for x in alerts))
+
 
 class Captures(Files):
     def test_damaged_interface_blocks_are_skipped(self):

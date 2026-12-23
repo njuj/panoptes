@@ -82,11 +82,12 @@ class Out:
             line = f"{p(self.clock(ev.ts), '2')}  {p('CONN', '35')} {who:<22} {addr}"
         print(line + (p(f"  [{action}]", "33") if action and action != "forwarded" else ""), flush=True)
 
-    def alert(self, a: Alert):
+    def alert(self, a: Alert, source: str | None = None):
         if RANK[a.severity] > RANK[self.args.min_severity]:
             return
         if self.args.json:
-            print(json.dumps(a.to_dict()), flush=True)
+            # source: the file whose event raised this line (analyze only); additive, schema_version unchanged
+            print(json.dumps({**a.to_dict(), **({"source": source} if source is not None else {})}), flush=True)
             return
         p = self.p
         who = f"  {clean(os.path.basename(a.process))}" + (f" (pid {a.pid})" if a.pid else "") if a.process else ""
@@ -200,7 +201,7 @@ def _main(argv: list[str] | None = None) -> int:
                 for ev in sources.read(path, notes):
                     out.event(ev)
                     for a in engine.feed(ev):
-                        out.alert(a)
+                        out.alert(a, str(path))
             except (OSError, sources.SourceError) as e:
                 print(f"panoptes: {clean(e)}", file=sys.stderr)
                 failed = True                            # the other files are still read

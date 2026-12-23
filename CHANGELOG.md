@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Added
+- `analyze --json`: each alert line has `source`, the input file whose event raised it (additive; `schema_version` stays 2). `watch` and `trap` lines have none.
+
 ### Security
 - A usage error printed the argument argparse quotes back raw: an unknown option such as a file name that starts with
   `-` could carry terminal escapes or bidi marks to stderr. The error text is now escaped like the rest of the output.
