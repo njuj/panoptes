@@ -3,6 +3,9 @@
 ## Unreleased
 
 ### Security
+- An unexpected error (a bug) now exits 2, the documented error code, with Python's traceback escaped like the
+  rest of the output. Before, it left main: exit 1, which means alerts, and the traceback, which can quote
+  the input, raw on stderr.
 - Names, addresses and notes in text output also escape lone surrogates (they printed as `?`) and code points
   unassigned in the running Python's Unicode (category Cn, for example U+2065), which a newer Unicode may make
   format characters. Private-use characters stay as they are. JSON output already escaped both.

@@ -219,6 +219,19 @@ class Output(Files):
         self.assertIn("8.8.4.4\\x1b[31m:443", r.stdout)
         self.assertIn("\\U000e0041", r.stdout)
 
+    def test_an_unexpected_error_exits_2_with_an_escaped_traceback(self):
+        # before, a bug raised out of main: exit 1 (which means alerts) and a raw traceback
+        from unittest import mock
+        p = self.file("names.txt", "a.duckdns.org\n")
+        err = io.StringIO()
+        with mock.patch.object(cli_mod, "Engine", side_effect=RuntimeError("bug \x1b]0;owned\x07 \u202e")), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(err):
+            code = cli_mod.main(["analyze", str(p), "--no-color"])
+        err = err.getvalue()
+        self.assertEqual(code, 2)                         # the error code, not 1 (findings)
+        self.assertIn("RuntimeError: bug \\x1b]0;owned\\x07 \\u202e", err)
+        self.assertNotIn("\x1b", err)
+
     def test_unassigned_and_surrogate_code_points_are_escaped(self):
         # U+0378 and U+2065 are unassigned (Cn) in Unicode 15-17 (Python 3.12-3.15): a newer Unicode may make them
         # format characters; a lone surrogate would print as "?"; U+E000 is private use (Co) and stays
