@@ -22,6 +22,7 @@ class SourceError(ValueError):
 
 PCAP_MAGIC = (b"\xd4\xc3\xb2\xa1", b"\xa1\xb2\xc3\xd4", b"\x4d\x3c\xb2\xa1", b"\xa1\xb2\x3c\x4d")
 MAX_RECORD = 16 << 20      # one packet or block; real ones are at most a few hundred KB
+LINK_TYPES = {0, 1, 12, 101, 113, 228, 229, 276}   # the link types _l3 reads
 MAX_FLOWS = 50_000          # TCP connections followed at once; about 30 MB when every one is left open
 
 
@@ -98,10 +99,11 @@ def _frames(path: Path, notes: list) -> Iterator[tuple[float, int, bytes]]:
             raise SourceError(f"{path.name}: not a pcap or pcapng capture")
         f.seek(0)
         e, links, res = "<", [], []
+        lost = {"no interface": 0, "cut": 0, "trailer": 0}
         while block := f.read(12):                               # type, length and the first body word
             if len(block) < 12:
                 notes.append(f"the capture ends inside a block at byte {f.tell() - len(block):,}")
-                return
+                return _lost(notes, lost)
             btype = struct.unpack_from(e + "I", block)[0]
             if btype == 0x0A0D0D0A:
                 e = "<" if block[8:12] == b"\x4d\x3c\x2b\x1a" else ">"
@@ -109,12 +111,15 @@ def _frames(path: Path, notes: list) -> Iterator[tuple[float, int, bytes]]:
             blen = struct.unpack_from(e + "I", block, 4)[0]
             if blen < 12 or blen - 12 > size - f.tell():
                 notes.append(f"a block at byte {f.tell() - 12:,} has an impossible length ({blen:,})")
-                return
+                return _lost(notes, lost)
             if blen > MAX_RECORD:
                 notes.append(f"a block at byte {f.tell() - 12:,} claims {blen:,} bytes: skipped")
                 f.seek(blen - 12, os.SEEK_CUR)
                 continue
-            body = (block[8:] + f.read(blen - 12))[:-4]
+            raw = block[8:] + f.read(blen - 12)
+            body = raw[:-4]
+            if raw[-4:] != block[4:8]:
+                lost["trailer"] += 1
             if btype == 1:                                           # interface description
                 if len(body) < 8:
                     links.append(None)                               # keep the numbering; its packets are skipped
@@ -133,10 +138,25 @@ def _frames(path: Path, notes: list) -> Iterator[tuple[float, int, bytes]]:
                     k += 4 + (ln + 3) // 4 * 4
             elif btype == 6 and len(body) >= 20:                      # enhanced packet
                 iface, hi, lo, cap, _ = struct.unpack_from(e + "IIIII", body, 0)
+                if cap > len(body) - 20:
+                    lost["cut"] += 1
                 if iface < len(links) and links[iface] is not None:
                     yield ((hi << 32) | lo) / res[iface], links[iface], body[20:20 + cap]
+                elif iface >= len(links):
+                    lost["no interface"] += 1
             elif btype == 3 and links and links[0] is not None:     # simple packet
                 yield 0.0, links[0], body[4:]
+        _lost(notes, lost)
+
+
+def _lost(notes: list, lost: dict) -> None:
+    """Notes for pcapng packets and blocks that were damaged or could not be read."""
+    if lost["no interface"]:
+        notes.append(f"{lost['no interface']:,} packets name an interface the capture does not describe: not read")
+    if lost["cut"]:
+        notes.append(f"{lost['cut']:,} packets claim more bytes than their block holds: read cut short")
+    if lost["trailer"]:
+        notes.append(f"{lost['trailer']:,} blocks end with a length that differs from their header (damaged)")
 
 
 def _tls_segment(flows: dict, names: dict, ts: float, src: str, sport: int, dst: str, dport: int, seq: int,
@@ -185,7 +205,11 @@ def from_capture(path: Path, notes: list | None = None) -> Iterator[Dns | Conn |
     names: dict[tuple, str | None] = {}
     syns: dict[tuple, Conn] = {}
     full = 0
+    unknown: dict[int, int] = {}
     for ts, link, frame in _frames(path, notes):
+        if link not in LINK_TYPES:
+            unknown[link] = unknown.get(link, 0) + 1
+            continue
         pkt = _l3(link, frame)
         ip = _ip(pkt) if pkt else None
         if not ip:
@@ -223,6 +247,8 @@ def from_capture(path: Path, notes: list | None = None) -> Iterator[Dns | Conn |
                     yield c                                          # after its ClientHello, which may name it
             if flags & 0x05:                                         # FIN or RST: this direction is over
                 flows.pop(key, None)
+    for link, n in sorted(unknown.items()):
+        notes.append(f"{n:,} packets of link type {link} not read: panoptes reads Ethernet, Linux cooked, raw IP and loopback")
     if full:
         notes.append(f"more than {MAX_FLOWS:,} TCP connections open at once: {full:,} segments of later ones not read for TLS")
     for (_, _, _), (ts, name, qtype) in pending.items():           # queries that never got an answer
@@ -314,6 +340,10 @@ def read(path: Path, notes: list | None = None) -> Iterator[Dns | Conn | Tls]:
         head = f.read(4096)
     if head[:4] in PCAP_MAGIC or head[:4] == b"\x0a\x0d\x0d\x0a":
         return from_capture(path, notes)
+    if b"\0" in head:                  # a damaged capture or another binary file: never read it as a list of names
+        raise SourceError(f"{path.name}: not a capture, Zeek log, saved events or list of names (binary data)")
+    if not head and notes is not None:
+        notes.append("the file is empty")
     text = head.decode("utf-8", errors="replace")
     if text.startswith("#separator") or "#fields" in text:
         return from_zeek(path, notes)

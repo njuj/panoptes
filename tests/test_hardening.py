@@ -79,6 +79,43 @@ class Captures(Files):
                 evs, _ = self.read(p)                  # the packet is on interface 0, the damaged one
                 self.assertEqual([e.name for e in evs], read)
 
+    def test_packets_that_cannot_be_read_are_noted(self):
+        # before, each of these packets was dropped or cut short without a word
+        dns = S.udp("10.0.0.1", 5000, "10.0.0.2", 53, wire.query("victim.duckdns.org"))
+        idb, good = block(1, struct.pack("<HHI", 1, 0, 0)), epb(dns)
+        cases = {"an interface the capture does not describe": SHB + good,
+                 "more bytes than their block holds":
+                     SHB + idb + block(6, struct.pack("<IIIII", 0, 0, 0, len(dns) + 64, len(dns)) + dns + b"\0" * (-len(dns) % 4)),
+                 "a length that differs from their header": SHB + idb + good[:-4] + struct.pack("<I", len(good) + 4),
+                 "link type 147 not read": SHB + block(1, struct.pack("<HHI", 147, 0, 0)) + good}
+        for words, data in cases.items():
+            with self.subTest(words):
+                _, notes = self.read(self.file("n.pcapng", data))
+                self.assertTrue(any(words in n for n in notes), notes)
+        pc = bytearray(S.pcap([(1.0, dns)]))
+        struct.pack_into("<I", pc, 20, 147)
+        _, notes = self.read(self.file("n.pcap", bytes(pc)))
+        self.assertIn("1 packets of link type 147 not read", " ".join(notes))
+        _, notes = self.read(self.file("e.pcap", b""))
+        self.assertEqual(notes, ["the file is empty"])
+
+    def test_binary_data_that_is_no_capture_is_an_error_not_a_list_of_names(self):
+        # before, a capture with a damaged magic number (or any binary file) was read as one name per line:
+        # random bytes gave "lookups" and even alerts, and the run looked successful
+        rnd = random.Random(36)
+        for name, data in (("zeroed magic", b"\0\0\0\0" + S.pcap(S.lookup_frames(1.0, "victim.duckdns.org", "8.8.8.8", 1))[4:]),
+                           ("random", bytes(rnd.randrange(256) for _ in range(65536)))):
+            with self.subTest(name):
+                p = self.file("x.pcap", data)
+                with self.assertRaises(sources.SourceError):
+                    list(sources.read(p, []))
+                out, err = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    code = cli_mod.main(["analyze", str(p), "--json", "--no-color"])
+                self.assertEqual(code, 2)
+                self.assertIn("binary data", err.getvalue())
+                self.assertNotIn('"rule"', out.getvalue())          # no alert from the bytes
+
     def test_a_forged_packet_length_ends_the_capture_with_a_note(self):
         good = S.lookup_frames(1.0, "victim.duckdns.org", "203.0.113.9", 1)
         data = S.pcap(good) + struct.pack("<IIII", 2, 0, 0xFFFFFFF0, 0xFFFFFFF0) + b"x" * 64
