@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Security
+- The trap took the first datagram that reached its forwarding socket as the upstream's answer, from any address
+  or port, with any id. Someone who could guess the port could answer a forwarded query in the upstream's place
+  for every machine using the trap. The socket is now connected to the upstream and an answer must carry the
+  query's id and question; others are ignored until the real answer or the 3-second timeout. Answers up to 64 KB
+  are read (4 KB before, which cut large EDNS answers).
+
 ## 0.3.1
 
 ### Output

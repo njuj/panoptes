@@ -221,6 +221,47 @@ class TrapUnderLoad(unittest.TestCase):
         self.assertEqual(died, [])
 
 
+class UpstreamAnswers(unittest.TestCase):
+    """A fake upstream on 127.0.0.1: before its real answer, the trap's port gets a forged one from another port, one
+    with the wrong id and one for another name. Only the real one may come back."""
+
+    def test_only_the_upstreams_answer_to_this_query_is_taken(self):
+        upstream, spoofer = (socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(2))
+        for s in (upstream, spoofer):
+            self.addCleanup(s.close)
+        upstream.bind(("127.0.0.1", 0))
+        old = trap_mod.UPSTREAM_PORT
+        trap_mod.UPSTREAM_PORT = upstream.getsockname()[1]
+        self.addCleanup(setattr, trap_mod, "UPSTREAM_PORT", old)
+        query = wire.query("victim.example.com", "A", 0x4242)
+
+        def serve():
+            data, port = upstream.recvfrom(4096)
+            spoofer.sendto(wire.reply(data, ipv4="8.8.4.4"), port)                           # another source port
+            upstream.sendto(b"\x00\x01" + wire.reply(data, ipv4="8.8.4.4")[2:], port)          # wrong id
+            upstream.sendto(wire.reply(wire.query("other.example.com", "A", 0x4242), ipv4="8.8.4.4"), port)
+            upstream.sendto(b"\x42", port)                                                     # not DNS
+            upstream.sendto(wire.reply(data, ipv4="8.8.8.8"), port)
+        threading.Thread(target=serve, daemon=True).start()
+        t = Trap(Engine(), Policy("forward", upstream="127.0.0.1"), None, "127.0.0.1", 0)
+        self.addCleanup(t.sock.close)
+        answer = wire.parse(t._forward(query))
+        self.assertEqual([d for _, typ, _, d in answer.answers if typ == "A"], ["8.8.8.8"])
+
+    def test_no_answer_in_time_is_none(self):
+        upstream = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.addCleanup(upstream.close)
+        upstream.bind(("127.0.0.1", 0))
+        old = trap_mod.UPSTREAM_PORT
+        trap_mod.UPSTREAM_PORT = upstream.getsockname()[1]
+        self.addCleanup(setattr, trap_mod, "UPSTREAM_PORT", old)
+        t = Trap(Engine(), Policy("forward", upstream="127.0.0.1"), None, "127.0.0.1", 0)
+        self.addCleanup(t.sock.close)
+        started = time.monotonic()
+        self.assertIsNone(t._forward(wire.query("quiet.example.com")))
+        self.assertLess(time.monotonic() - started, 4)
+
+
 class Guard(unittest.TestCase):
     def guard(self):
         sent = []
