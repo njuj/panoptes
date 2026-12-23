@@ -115,11 +115,16 @@ class Out:
         print(p(" " + "  ·  ".join(f"{counts[s]} {s}" for s in SEVERITIES if counts[s]), "1"))
 
 
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        super().error(clean(message))     # argparse quotes the offending argument (a file name can start with -)
+
+
 def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(prog="panoptes", description="See every DNS lookup and outbound connection, and which ones "
+    ap = _Parser(prog="panoptes", description="See every DNS lookup and outbound connection, and which ones "
                                  "look like malware: C2 beacons, DGAs, DNS tunneling and exfiltration, RAT ports, dynamic DNS.")
     ap.add_argument("-V", "--version", action="version", version=f"%(prog)s {__version__}")
-    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub = ap.add_subparsers(dest="cmd", required=True, parser_class=_Parser)
 
     def common(p):
         p.add_argument("--json", action="store_true", help="one JSON alert per line")

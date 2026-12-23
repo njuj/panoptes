@@ -3,6 +3,7 @@ made them, and (as administrator, in CI) watch reading every lookup from the DNS
 
 import json
 import os
+import random
 import socket
 import subprocess
 import sys
@@ -19,9 +20,11 @@ ENV = {**os.environ, "PYTHONIOENCODING": "utf-8"}
 @unittest.skipUnless(sys.platform == "win32", "needs Windows")
 class Live(unittest.TestCase):
     def test_trap_names_the_program_behind_each_lookup(self):
+        # an address of this run only: an answer from another trap holding port 53 cannot pass for this one's
+        sink = f"10.9.{os.getpid() % 250 + 1}.{random.randrange(1, 255)}"
         with tempfile.TemporaryDirectory() as d:
             saved = Path(d, "events.jsonl")
-            trap = subprocess.Popen([sys.executable, "-m", "panoptes", "trap", "--sinkhole", "10.9.9.9", "--seconds", "12",
+            trap = subprocess.Popen([sys.executable, "-m", "panoptes", "trap", "--sinkhole", sink, "--seconds", "12",
                                      "--save", str(saved), "--json"], cwd=ROOT, env=ENV, stdout=subprocess.PIPE,
                                     stderr=subprocess.PIPE, text=True, encoding="utf-8")
             # the trap's own bind decides (no check-then-bind race with another program taking port 53): wait until it
@@ -33,7 +36,7 @@ class Live(unittest.TestCase):
             while not ready and time.monotonic() < deadline and trap.poll() is None:
                 try:
                     probe.sendto(wire.query("ready.panoptes-test.invalid"), ("127.0.0.1", 53))
-                    ready = bytes([10, 9, 9, 9]) in probe.recvfrom(4096)[0]
+                    ready = bytes(map(int, sink.split("."))) in probe.recvfrom(4096)[0]
                 except OSError:                                     # no answer yet (or the port refused it)
                     time.sleep(0.2)
             probe.close()
@@ -51,7 +54,7 @@ class Live(unittest.TestCase):
             out, _ = trap.communicate(timeout=30)
             events = [json.loads(l) for l in saved.read_text(encoding="utf-8").splitlines()]
             seen = [e["name"] for e in events]
-            self.assertIn("10.9.9.9", r.stdout, seen)                 # the sinkholed answer reached nslookup
+            self.assertIn(sink, r.stdout, seen)                       # this trap's sinkholed answer reached nslookup
             alerts = [json.loads(l) for l in out.splitlines() if l.startswith("{")]
             self.assertIn("dynamic-dns", {a["rule"] for a in alerts}, seen)
             asked = [e for e in events if e["name"] == "beacon-test.duckdns.org"]

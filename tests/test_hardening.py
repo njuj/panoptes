@@ -70,6 +70,17 @@ class Files(unittest.TestCase):
 
 
 class ExitCodes(Files):
+    def test_an_argument_argparse_quotes_back_is_escaped(self):
+        # argparse repeats an unknown option in its error, and a file name can start with "-"
+        bad = "--x\x1b]0;pwn\x07\u202e"
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as e:
+            cli_mod.build_parser().parse_args(["analyze", "x", bad])
+        self.assertEqual(e.exception.code, 2)
+        self.assertIn("unrecognized arguments: --x\\x1b]0;pwn\\x07\\u202e", err.getvalue())
+        for raw in "\x1b\x07\u202e":
+            self.assertNotIn(raw, err.getvalue())
+
     def test_exit_codes_as_the_readme_says(self):
         names = self.file("names.txt", "kira-lab-c2.duckdns.org\n")
         out, err = io.StringIO(), io.StringIO()

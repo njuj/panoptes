@@ -3,6 +3,8 @@
 ## Unreleased
 
 ### Security
+- A usage error printed the argument argparse quotes back raw: an unknown option such as a file name that starts with
+  `-` could carry terminal escapes or bidi marks to stderr. The error text is now escaped like the rest of the output.
 - A binary file that is not a capture, such as a pcap whose magic number is damaged, was read as a list of names (one
   per line): its bytes became DNS lookups, random data raised alerts, and the run looked successful. It is now an
   error (exit 2). pcapng packets that name an undescribed interface, packets cut short by their block, blocks whose two
