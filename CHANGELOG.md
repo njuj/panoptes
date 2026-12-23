@@ -9,7 +9,11 @@
   lengths differ, packets of a link type panoptes does not read and an empty file were dropped or read without a
   word; each is now a note on stderr. A pcapng interface option that runs past its block was still read: a damaged
   timestamp-resolution option could put every packet of that interface a million times later. It is now ignored
-  (microseconds, the default) and noted.
+  (microseconds, the default) and noted. Still dropped without a word until now, and noted too: pcapng packets
+  on an interface whose description is damaged (shorter than 8 bytes), packet blocks too short to hold a packet
+  header, a simple packet with no interface described, and lines before any `#fields` line in a file read as
+  Zeek (a binary file that holds `#fields` gave no events and no note). The obsolete Packet Block (type 2),
+  dropped before, is read.
 - An unexpected error (a bug) now exits 2, the documented error code, with Python's traceback escaped like the
   rest of the output. Before, it left main: exit 1, which means alerts, and the traceback, which can quote
   the input, raw on stderr.

@@ -99,7 +99,7 @@ def _frames(path: Path, notes: list) -> Iterator[tuple[float, int, bytes]]:
             raise SourceError(f"{path.name}: not a pcap or pcapng capture")
         f.seek(0)
         e, links, res = "<", [], []
-        lost = {"no interface": 0, "cut": 0, "trailer": 0, "options": 0}
+        lost = {"no interface": 0, "cut": 0, "trailer": 0, "options": 0, "damaged interface": 0, "short": 0}
         while block := f.read(12):                               # type, length and the first body word
             if len(block) < 12:
                 notes.append(f"the capture ends inside a block at byte {f.tell() - len(block):,}")
@@ -139,16 +139,23 @@ def _frames(path: Path, notes: list) -> Iterator[tuple[float, int, bytes]]:
                         r = body[k + 4]
                         res[-1] = 2 ** (r & 0x7F) if r & 0x80 else 10 ** r
                     k += 4 + (ln + 3) // 4 * 4
-            elif btype == 6 and len(body) >= 20:                      # enhanced packet
-                iface, hi, lo, cap, _ = struct.unpack_from(e + "IIIII", body, 0)
-                if cap > len(body) - 20:
-                    lost["cut"] += 1
-                if iface < len(links) and links[iface] is not None:
-                    yield ((hi << 32) | lo) / res[iface], links[iface], body[20:20 + cap]
-                elif iface >= len(links):
+            elif btype in (2, 3, 6):                                 # packet, simple packet, enhanced packet
+                if len(body) < (4 if btype == 3 else 20):
+                    lost["short"] += 1
+                    continue
+                if btype == 3:
+                    iface, ts, cap = 0, 0, len(body) - 4
+                else:                                                # the obsolete block 2 has a 16-bit interface
+                    iface, hi, lo, cap = struct.unpack_from(e + ("H2xIII" if btype == 2 else "IIII"), body, 0)
+                    if cap > len(body) - 20:
+                        lost["cut"] += 1
+                if iface >= len(links):
                     lost["no interface"] += 1
-            elif btype == 3 and links and links[0] is not None:     # simple packet
-                yield 0.0, links[0], body[4:]
+                elif links[iface] is None:
+                    lost["damaged interface"] += 1
+                else:
+                    start = 4 if btype == 3 else 20
+                    yield (0.0 if btype == 3 else ((hi << 32) | lo) / res[iface]), links[iface], body[start:start + cap]
         _lost(notes, lost)
 
 
@@ -156,6 +163,10 @@ def _lost(notes: list, lost: dict) -> None:
     """Notes for pcapng packets and blocks that were damaged or could not be read."""
     if lost["no interface"]:
         notes.append(f"{lost['no interface']:,} packets name an interface the capture does not describe: not read")
+    if lost["damaged interface"]:
+        notes.append(f"{lost['damaged interface']:,} packets are on an interface whose description is damaged: not read")
+    if lost["short"]:
+        notes.append(f"{lost['short']:,} packet blocks are too short to hold a packet header (damaged): not read")
     if lost["cut"]:
         notes.append(f"{lost['cut']:,} packets claim more bytes than their block holds: read cut short")
     if lost["trailer"]:
@@ -279,12 +290,15 @@ def _skipped(notes: list, bad: int, first: int):
 def from_zeek(path: Path, notes: list | None = None) -> Iterator[Dns]:
     notes = [] if notes is None else notes
     fields: list[str] = []
-    bad = first = 0
+    bad = first = headless = 0
     for i, line in enumerate(_lines(path), 1):
         if line.startswith("#fields"):
             fields = line.split("\t")[1:]
             continue
-        if line.startswith("#") or not fields:
+        if line.startswith("#"):
+            continue
+        if not fields:                  # a Zeek log has no data before its #fields line
+            headless += 1
             continue
         row = dict(zip(fields, line.split("\t")))
         try:
@@ -298,6 +312,8 @@ def from_zeek(path: Path, notes: list | None = None) -> Iterator[Dns]:
         yield Dns(ts, row.get("query", ""), row.get("qtype_name", "A"),
                   [a for a in answers if a.replace(".", "").replace(":", "").isalnum()], row.get("rcode_name", "NOERROR"))
     _skipped(notes, bad, first)
+    if headless:
+        notes.append(f"{headless:,} lines come before any #fields line: not read as Zeek")
 
 
 # field types of the saved events, as their annotations spell them

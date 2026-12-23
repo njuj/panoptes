@@ -132,6 +132,28 @@ class Captures(Files):
                 self.assertIn("binary data", err.getvalue())
                 self.assertNotIn('"rule"', out.getvalue())          # no alert from the bytes
 
+    def test_packets_dropped_for_other_damage_are_noted_too(self):
+        # e3-ci review of unit 03: these were still dropped without a word
+        dns = S.udp("10.0.0.1", 5000, "10.0.0.2", 53, wire.query("victim.duckdns.org"))
+        idb, short_idb = block(1, struct.pack("<HHI", 1, 0, 0)), block(1, b"\1\0")
+        cases = {"an interface whose description is damaged": SHB + short_idb + epb(dns),
+                 "too short to hold a packet header": SHB + idb + block(6, bytes(12)),
+                 "simple packet, no interface": SHB + block(3, struct.pack("<I", len(dns)) + dns)}
+        for words, data in cases.items():
+            with self.subTest(words):
+                evs, notes = self.read(self.file("n.pcapng", data))
+                self.assertEqual(evs, [])
+                want = "interface the capture does not describe" if "simple" in words else words
+                self.assertTrue(any(want in n for n in notes), notes)
+        # the obsolete Packet Block (type 2) is read: 16-bit interface, then the EPB's fields
+        old = block(2, struct.pack("<HHIIII", 0, 0, 0, 7_000_000, len(dns), len(dns)) + dns + b"\0" * (-len(dns) % 4))
+        evs, notes = self.read(self.file("o.pcapng", SHB + idb + old))
+        self.assertEqual(([e.name for e in evs], [e.ts for e in evs], notes), (["victim.duckdns.org"], [7.0], []))
+        # lines that are not Zeek lines (no #fields line before them) are said, not dropped
+        evs, notes = self.read(self.file("z.log", b"junk\x01 #fields\tts\tquery\nmore junk\n"))
+        self.assertEqual(evs, [])
+        self.assertTrue(any("2 lines come before any #fields line" in n for n in notes), notes)
+
     def test_a_nul_byte_in_a_zeek_log_or_saved_events_does_not_refuse_the_file(self):
         # the binary-data check guards only the list of names: with it first, these whole files were refused
         zeek = b"#separator \\x09\n#fields\tts\tquery\n1.0\tbad\0.duckdns.org\n2.0\tvictim.duckdns.org\n"
