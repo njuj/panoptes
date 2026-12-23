@@ -1,0 +1,2 @@
+# packet captures: always binary, not left to git's guess from their content
+*.pcap binary
