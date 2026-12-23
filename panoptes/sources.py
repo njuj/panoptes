@@ -99,7 +99,7 @@ def _frames(path: Path, notes: list) -> Iterator[tuple[float, int, bytes]]:
             raise SourceError(f"{path.name}: not a pcap or pcapng capture")
         f.seek(0)
         e, links, res = "<", [], []
-        lost = {"no interface": 0, "cut": 0, "trailer": 0}
+        lost = {"no interface": 0, "cut": 0, "trailer": 0, "options": 0}
         while block := f.read(12):                               # type, length and the first body word
             if len(block) < 12:
                 notes.append(f"the capture ends inside a block at byte {f.tell() - len(block):,}")
@@ -132,7 +132,10 @@ def _frames(path: Path, notes: list) -> Iterator[tuple[float, int, bytes]]:
                     code, ln = struct.unpack_from(e + "HH", body, k)
                     if code == 0:
                         break
-                    if code == 9 and ln >= 1 and k + 4 < len(body):
+                    if k + 4 + ln > len(body):                       # past its block: the value is not trusted
+                        lost["options"] += 1
+                        break
+                    if code == 9 and ln >= 1:
                         r = body[k + 4]
                         res[-1] = 2 ** (r & 0x7F) if r & 0x80 else 10 ** r
                     k += 4 + (ln + 3) // 4 * 4
@@ -157,6 +160,9 @@ def _lost(notes: list, lost: dict) -> None:
         notes.append(f"{lost['cut']:,} packets claim more bytes than their block holds: read cut short")
     if lost["trailer"]:
         notes.append(f"{lost['trailer']:,} blocks end with a length that differs from their header (damaged)")
+    if lost["options"]:
+        notes.append(f"{lost['options']:,} interface descriptions have an option that runs past their block (damaged): "
+                     "their timestamps are read in microseconds")
 
 
 def _tls_segment(flows: dict, names: dict, ts: float, src: str, sport: int, dst: str, dport: int, seq: int,

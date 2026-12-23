@@ -7,7 +7,9 @@
   per line): its bytes became DNS lookups, random data raised alerts, and the run looked successful. It is now an
   error (exit 2). pcapng packets that name an undescribed interface, packets cut short by their block, blocks whose two
   lengths differ, packets of a link type panoptes does not read and an empty file were dropped or read without a
-  word; each is now a note on stderr.
+  word; each is now a note on stderr. A pcapng interface option that runs past its block was still read: a damaged
+  timestamp-resolution option could put every packet of that interface a million times later. It is now ignored
+  (microseconds, the default) and noted.
 - An unexpected error (a bug) now exits 2, the documented error code, with Python's traceback escaped like the
   rest of the output. Before, it left main: exit 1, which means alerts, and the traceback, which can quote
   the input, raw on stderr.

@@ -92,6 +92,11 @@ class Captures(Files):
             with self.subTest(words):
                 _, notes = self.read(self.file("n.pcapng", data))
                 self.assertTrue(any(words in n for n in notes), notes)
+        # a timestamp resolution whose option runs past its block: before, read anyway (here: seconds, not microseconds)
+        bad_res = block(1, struct.pack("<HHI", 1, 0, 0) + struct.pack("<HH", 9, 0xFFFF) + bytes(4))
+        evs, notes = self.read(self.file("o.pcapng", SHB + bad_res + epb(dns, 0, 5_000_000)))
+        self.assertTrue(any("an option that runs past their block" in n for n in notes), notes)
+        self.assertEqual({e.ts for e in evs}, {5.0})
         pc = bytearray(S.pcap([(1.0, dns)]))
         struct.pack_into("<I", pc, 20, 147)
         _, notes = self.read(self.file("n.pcap", bytes(pc)))
