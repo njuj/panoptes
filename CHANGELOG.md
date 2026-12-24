@@ -1,5 +1,47 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- `analyze --json`: each alert line has `source`, the input file whose event raised it (additive; `schema_version` stays 2). `watch` and `trap` lines have none.
+
+### Security
+- A usage error printed the argument argparse quotes back raw: an unknown option such as a file name that starts with
+  `-` could carry terminal escapes or bidi marks to stderr. The error text is now escaped like the rest of the output.
+- A binary file that is not a capture, such as a pcap whose magic number is damaged, was read as a list of names (one
+  per line): its bytes became DNS lookups, random data raised alerts, and the run looked successful. It is now an
+  error (exit 2). pcapng packets that name an undescribed interface, packets cut short by their block, blocks whose two
+  lengths differ, packets of a link type panoptes does not read and an empty file were dropped or read without a
+  word; each is now a note on stderr. A pcapng interface option that runs past its block was still read: a damaged
+  timestamp-resolution option could put every packet of that interface a million times later. It is now ignored
+  (microseconds, the default) and noted. Still dropped without a word until now, and noted too: pcapng packets
+  on an interface whose description is damaged (shorter than 8 bytes), packet blocks too short to hold a packet
+  header, a simple packet with no interface described, and lines before any `#fields` line in a file read as
+  Zeek (a binary file that holds `#fields` gave no events and no note). The obsolete Packet Block (type 2),
+  dropped before, is read.
+- An unexpected error (a bug) now exits 2, the documented error code, with Python's traceback escaped like the
+  rest of the output. Before, it left main: exit 1, which means alerts, and the traceback, which can quote
+  the input, raw on stderr.
+- Names, addresses and notes in text output also escape lone surrogates (they printed as `?`) and code points
+  unassigned in the running Python's Unicode (category Cn, for example U+2065), which a newer Unicode may make
+  format characters. Private-use characters stay as they are. JSON output already escaped both.
+- The trap took the first datagram that reached its forwarding socket as the upstream's answer, from any address
+  or port, with any id. Someone who could guess the port could answer a forwarded query in the upstream's place
+  for every machine using the trap. The socket is now connected to the upstream and an answer must carry the
+  query's id and question; others are ignored until the real answer or the 3-second timeout. Answers up to 64 KB
+  are read (4 KB before, which cut large EDNS answers).
+- `-v` printed a connection's or TLS handshake's address as given, and a saved event file (`--save` format) can
+  hold any text there: an escape sequence in it reached the terminal. Addresses and reader notes now pass the
+  same escaping as names, which now covers every control, format (tags, U+2028/U+2029 too) and separator
+  character, not a fixed list.
+
+## 0.3.1
+
+### Output
+- Text output: the severity symbols (heavy X, check mark, warning sign, bullet) are gone; the severity word
+  carries the level, and the detail line under an alert moves two columns left to stay under it. JSON output is
+  unchanged.
+
 ## 0.3.0
 
 ### Security

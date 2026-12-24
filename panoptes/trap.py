@@ -16,6 +16,7 @@ from .engine import RANK, Dns, Engine
 
 LOCAL = (".home", ".lan", ".local", ".localdomain", ".internal", ".arpa")
 IN_FLIGHT = 64          # queries handled at once; past that a flood is dropped (clients ask again) instead of a thread each
+UPSTREAM_PORT = 53
 
 
 def search_suffixes() -> list[str]:
@@ -64,12 +65,26 @@ class Trap:
         self._stop = False
 
     def _forward(self, data: bytes) -> bytes | None:
+        """The upstream's answer to this query. The socket is connected, so datagrams from any other address or port
+        are dropped, and an answer must carry the query's id and question: anything else that reaches the port
+        (an off-path guess at a spoofed answer) is ignored until the upstream answers or 3 seconds pass."""
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.settimeout(3)
+        deadline = time.monotonic() + 3
         try:
-            s.sendto(data, (self.policy.upstream, 53))
-            return s.recvfrom(4096)[0]
-        except OSError:
+            asked = wire.parse(data).questions
+            s.connect((self.policy.upstream, UPSTREAM_PORT))
+            s.send(data)
+            while (left := deadline - time.monotonic()) > 0:
+                s.settimeout(left)
+                resp = s.recv(65535)
+                try:
+                    r = wire.parse(resp)
+                except (wire.WireError, ValueError):
+                    continue
+                if resp[:2] == data[:2] and r.response and r.questions == asked:
+                    return resp
+            return None
+        except (OSError, wire.WireError, ValueError):
             return None
         finally:
             s.close()

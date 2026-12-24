@@ -3,6 +3,7 @@ made them, and (as administrator, in CI) watch reading every lookup from the DNS
 
 import json
 import os
+import random
 import socket
 import subprocess
 import sys
@@ -16,34 +17,44 @@ sys.path.insert(0, str(ROOT))
 ENV = {**os.environ, "PYTHONIOENCODING": "utf-8"}
 
 
-def port_free(port: int) -> bool:
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    try:
-        s.bind(("127.0.0.1", port))
-        return True
-    except OSError:
-        return False
-    finally:
-        s.close()
-
-
 @unittest.skipUnless(sys.platform == "win32", "needs Windows")
 class Live(unittest.TestCase):
     def test_trap_names_the_program_behind_each_lookup(self):
-        if not port_free(53):
-            self.skipTest("port 53 is taken on this machine")
+        # an address of this run only: an answer from another trap holding port 53 cannot pass for this one's
+        sink = f"10.9.{os.getpid() % 250 + 1}.{random.randrange(1, 255)}"
         with tempfile.TemporaryDirectory() as d:
             saved = Path(d, "events.jsonl")
-            trap = subprocess.Popen([sys.executable, "-m", "panoptes", "trap", "--sinkhole", "10.9.9.9", "--seconds", "12",
-                                     "--save", str(saved), "--json"], cwd=ROOT, env=ENV, stdout=subprocess.PIPE, text=True,
-                                    encoding="utf-8")
-            time.sleep(2)
+            trap = subprocess.Popen([sys.executable, "-m", "panoptes", "trap", "--sinkhole", sink, "--seconds", "12",
+                                     "--save", str(saved), "--json"], cwd=ROOT, env=ENV, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, text=True, encoding="utf-8")
+            # the trap's own bind decides (no check-then-bind race with another program taking port 53): wait until it
+            # ends (port taken: skip) or answers a probe with its sinkhole address (it holds the port)
+            from panoptes import wire
+            probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            probe.settimeout(0.5)
+            deadline, ready = time.monotonic() + 15, False
+            while not ready and time.monotonic() < deadline and trap.poll() is None:
+                try:
+                    probe.sendto(wire.query("ready.panoptes-test.invalid"), ("127.0.0.1", 53))
+                    ready = bytes(map(int, sink.split("."))) in probe.recvfrom(4096)[0]
+                except OSError:                                     # no answer yet (or the port refused it)
+                    time.sleep(0.2)
+            probe.close()
+            if trap.poll() is not None:
+                _, err = trap.communicate()
+                if "cannot listen" in err:
+                    self.skipTest(f"port 53 is taken on this machine: {err.strip()[:120]}")
+                self.fail(f"the trap ended early: {err}")
+            if not ready:
+                trap.kill()
+                trap.communicate()
+                self.fail("the trap did not answer on 127.0.0.1:53 within 15 s")
             # the trailing dot: a fully qualified name, so Windows appends none of the machine's search suffixes
             r = subprocess.run(["nslookup", "beacon-test.duckdns.org.", "127.0.0.1"], capture_output=True, text=True)
             out, _ = trap.communicate(timeout=30)
             events = [json.loads(l) for l in saved.read_text(encoding="utf-8").splitlines()]
             seen = [e["name"] for e in events]
-            self.assertIn("10.9.9.9", r.stdout, seen)                 # the sinkholed answer reached nslookup
+            self.assertIn(sink, r.stdout, seen)                       # this trap's sinkholed answer reached nslookup
             alerts = [json.loads(l) for l in out.splitlines() if l.startswith("{")]
             self.assertIn("dynamic-dns", {a["rule"] for a in alerts}, seen)
             asked = [e for e in events if e["name"] == "beacon-test.duckdns.org"]

@@ -16,22 +16,22 @@
 ```text
 $ panoptes analyze tests/fixtures/tls.pcap -v
 14:42:07  TLS  -                      203.0.113.66:6606 certificate CN=AsyncRAT Server
-14:42:07  ✖ CRITICAL AsyncRAT server certificate on 203.0.113.66:6606  T1573.002
-            └ the server presented 'CN=AsyncRAT Server': the certificate AsyncRAT generates out of the box, so this is almost certainly its controller
+14:42:07  CRITICAL AsyncRAT server certificate on 203.0.113.66:6606  T1573.002
+          └ the server presented 'CN=AsyncRAT Server': the certificate AsyncRAT generates out of the box, so this is almost certainly its controller
 14:42:12  TLS  -                      203.0.113.80:443 hello cdn.update-check.net
 14:42:12  TLS  -                      203.0.113.80:443 certificate O=cobaltstrike, OU=AdvancedPenTesting, CN=Major Cobalt Strike
-14:42:12  ✖ CRITICAL Cobalt Strike server certificate on cdn.update-check.net:443  T1573.002
-            └ the server presented 'O=cobaltstrike, OU=AdvancedPenTesting, CN=Major Cobalt Strike', serial 146473198: the certificate Cobalt Strike generates out of the box, so this is almost certainly its controller
+14:42:12  CRITICAL Cobalt Strike server certificate on cdn.update-check.net:443  T1573.002
+          └ the server presented 'O=cobaltstrike, OU=AdvancedPenTesting, CN=Major Cobalt Strike', serial 146473198: the certificate Cobalt Strike generates out of the box, so this is almost certainly its controller
 14:42:17  TLS  -                      198.51.100.10:443 hello wiki.example.com
 14:42:17  TLS  -                      198.51.100.10:443 certificate CN=wiki.example.com, O=Example Intranet
 14:42:22  TLS  -                      198.51.100.77:443 hello victim-pc.duckdns.org
-14:42:22  ✖ HIGH     victim-pc.duckdns.org: dynamic dns  T1568
-            └ dynamic DNS: a free name that follows a home IP, the classic address of a RAT's controller
+14:42:22  HIGH     victim-pc.duckdns.org: dynamic dns  T1568
+          └ dynamic DNS: a free name that follows a home IP, the classic address of a RAT's controller
 
- panoptes v0.3.0  ·  1 file(s)  ·  10 events  ·  0s
-   ✖ CRITICAL AsyncRAT server certificate on 203.0.113.66:6606
-   ✖ CRITICAL Cobalt Strike server certificate on cdn.update-check.net:443
-   ✖ HIGH     victim-pc.duckdns.org: dynamic dns
+ panoptes v0.3.1  ·  1 file(s)  ·  10 events  ·  0s
+   CRITICAL AsyncRAT server certificate on 203.0.113.66:6606
+   CRITICAL Cobalt Strike server certificate on cdn.update-check.net:443
+   HIGH     victim-pc.duckdns.org: dynamic dns
  2 critical  ·  1 high
 ```
 
@@ -45,13 +45,13 @@ $ panoptes trap --guard -v
 
 14:55:01  DNS  nslookup.exe     github.com A → 20.233.83.145
 14:55:01  DNS  nslookup.exe     victim-pc.duckdns.org A → NXDOMAIN  [blocked (sinkholed to 127.0.0.1)]
-14:55:01  ✖ HIGH     victim-pc.duckdns.org: dynamic dns  nslookup.exe (pid 9624)  T1568
-            └ dynamic DNS: a free name that follows a home IP, the classic address of a RAT's controller
-14:55:01  ✖ CRITICAL pool.supportxmr.com: mining pool  nslookup.exe (pid 13720)  T1496
-14:55:02  ✖ HIGH     Data hidden in DNS names sent to exfil-test.net  nslookup.exe (pid 9644)  T1048.003
-            └ 1 distinct encoded subdomain (a 50-character label, hex-encoded): DNS tunneling or exfiltration
-14:55:02  ✖ HIGH     Machine-generated domain names from nslookup.exe  nslookup.exe (pid 10548)  T1568.002
-            └ 1 random-looking domain, latest qxzvbnmkwprtyl.com (reads like language 2.9/9)
+14:55:01  HIGH     victim-pc.duckdns.org: dynamic dns  nslookup.exe (pid 9624)  T1568
+          └ dynamic DNS: a free name that follows a home IP, the classic address of a RAT's controller
+14:55:01  CRITICAL pool.supportxmr.com: mining pool  nslookup.exe (pid 13720)  T1496
+14:55:02  HIGH     Data hidden in DNS names sent to exfil-test.net  nslookup.exe (pid 9644)  T1048.003
+          └ 1 distinct encoded subdomain (a 50-character label, hex-encoded): DNS tunneling or exfiltration
+14:55:02  HIGH     Machine-generated domain names from nslookup.exe  nslookup.exe (pid 10548)  T1568.002
+          └ 1 random-looking domain, latest qxzvbnmkwprtyl.com (reads like language 2.9/9)
 ```
 
 That was a real run on Windows: real lookups, real answers, and the program behind each one identified from the socket that asked.
@@ -72,7 +72,7 @@ panoptes analyze capture.pcapng    # Wireshark/tcpdump captures, Zeek dns.log, s
 | `trap` | every question sent to it. `--sinkhole IP` answers all of them with your address (ApateDNS-style), `--nxdomain` says no name exists, `--guard` forwards normally but sinkholes flagged names, and with no option it forwards and watches | point a machine's or VM's DNS at it; port 53 |
 | `analyze` | pcap and pcapng (Ethernet, Linux SLL, raw IP, VLANs; IPv4 and IPv6): DNS, connections and TLS handshakes (the server name, and the certificate up to TLS 1.2), with TCP segments put back in order. Also Zeek `dns.log`, panoptes' own `--save` files, plain domain lists | nothing |
 
-`--json` prints one alert per line for a SIEM, with its `confidence` and `evidence` (see [How sure is it](#how-sure-is-it)) and `schema_version: 2`. `-v` prints every lookup and connection as it happens. `--save events.jsonl` records them all so you can analyze them again later. Exit codes: `0` nothing at or above `--fail-on` (default `high`), `1` alerts, `2` it could not run or could not read one of the files (the others are still read).
+`--json` prints one alert per line for a SIEM, with its `confidence` and `evidence` (see [How sure is it](#how-sure-is-it)) and `schema_version: 2`; with `analyze`, `source` names the file whose event raised the line. `-v` prints every lookup and connection as it happens. `--save events.jsonl` records them all so you can analyze them again later. Exit codes: `0` nothing at or above `--fail-on` (default `high`), `1` alerts, `2` it could not run (a bad option, a port the trap cannot listen on, `watch` off Windows, `enable-dns-log` refused, an unexpected error: Python's traceback, escaped, on stderr) or could not read one of the files, including a binary file that is not a capture (the others are still read and their alerts printed).
 
 ## What it catches
 
@@ -114,7 +114,7 @@ The evidence is what was measured: a beacon's contact count, interval and jitter
 - **TLS on real servers:** handshakes recorded from real connections to github.com and pypi.org (TLS 1.2 and 1.3) and cloudflare-dns.com read back with the right server names and certificates, and raised **0** alerts.
 - **The trap, on Windows:** real `nslookup` queries were answered, sinkholed and blocked, each attributed to `nslookup.exe` by the PID owning the source port.
 - **watch, on my everyday PC without administrator rights:** it judged 38 open connections from Claude, Chrome, Discord, ASUS and Windows services and raised **0** alerts.
-- **Tests:** 48 tests cover simulated dnscat2 and iodine exfiltration, CryptoLocker and hash DGAs, a jittered 30-second RAT beacon, Quasar's port over duckdns, mshta, stealer habits, pcap and Zeek parsing, real OpenSSL handshakes with AsyncRAT and Cobalt Strike certificates, TCP segments out of order, DoH from a background program, and the trap answering over a real socket. They also cover the quiet side: normal browsing and periodic Microsoft telemetry, a Dropbox client, Brave's updater and a browser tab polling its site. 20 of them feed it hostile input: damaged and forged captures, DNS names past the protocol's limits, escape sequences in names, a flood against the trap, and a DNS tunnel against guard mode. On GitHub's Windows runner (administrator), CI switches on the DNS Client log and checks that `watch` sees real lookups and flags them.
+- **Tests:** 63 tests cover simulated dnscat2 and iodine exfiltration, CryptoLocker and hash DGAs, a jittered 30-second RAT beacon, Quasar's port over duckdns, mshta, stealer habits, pcap and Zeek parsing, real OpenSSL handshakes with AsyncRAT and Cobalt Strike certificates, TCP segments out of order, DoH from a background program, and the trap answering over a real socket. They also cover the quiet side: normal browsing and periodic Microsoft telemetry, a Dropbox client, Brave's updater and a browser tab polling its site. The 35 in `tests/test_hardening.py` feed it hostile input or check exit codes and escaping: saved events whose addresses carry escape sequences, damaged and forged captures, 300 seeded random damages to captures, saved events with extreme values, DNS names past the protocol's limits, escape sequences in names, a flood against the trap, forged answers racing the upstream's, and a DNS tunnel against guard mode. On GitHub's Windows runner (administrator), CI switches on the DNS Client log and checks that `watch` sees real lookups and flags them.
 
 ## Limits
 
@@ -129,9 +129,9 @@ The evidence is what was measured: a beacon's contact count, interval and jitter
 
 ## Safety and limits
 
-- **Read-only.** `watch` reads the connection tables and the DNS Client log; `enable-dns-log` is the only setting it changes, and only when asked. The trap forwards only to `--upstream`, never to a server a query names, and in `--sinkhole` and `--nxdomain` mode forwards nothing.
-- **Input is untrusted.** Names, server names, certificate fields and program paths are printed with control characters and bidi or zero-width characters escaped (`\x1b`, `\u202e`), so a capture cannot repaint the terminal, hide a line or reverse a name. JSON is escaped as JSON.
-- **A bad part is skipped, not the rest.** A damaged pcapng interface skips its own packets; a bad line in saved events or a Zeek log is skipped; a file that cannot be read does not stop the others. Each is reported on stderr (`panoptes: <file>: <note>`), as is a capture that ends early or claims more bytes than it has.
+- **Read-only.** `watch` reads the connection tables and the DNS Client log; `enable-dns-log` is the only setting it changes, and only when asked. The trap forwards only to `--upstream`, never to a server a query names, and in `--sinkhole` and `--nxdomain` mode forwards nothing. A forwarded query's answer is taken only from the upstream's address and port and only with the query's id and question; anything else arriving on that port (a forged answer from someone guessing it) is ignored.
+- **Input is untrusted.** Names, server names, addresses, certificate fields, program paths and reader notes are printed with every control, format (bidi, zero-width, tag) and line or paragraph separator character, lone surrogates and code points unassigned in the running Python's Unicode escaped (`\x1b`, `\u202e`, `\u2028`, `\u2065`), so a capture or a saved event file cannot repaint the terminal, hide a line or reverse a name. JSON is escaped as JSON.
+- **A bad part is skipped, not the rest.** A damaged pcapng interface skips its own packets; a bad line in saved events or a Zeek log is skipped; a file that cannot be read does not stop the others. Each is reported on stderr (`panoptes: <file>: <note>`), as is a capture that ends early or claims more bytes than it has, pcapng packets on an interface the capture does not describe or whose description is damaged, packet blocks too short to hold a packet header, packets cut short by their block, blocks whose two lengths differ, an interface option that runs past its block (its timestamp resolution is then not used), packets of a link type panoptes does not read, lines of a Zeek-looking file that come before any `#fields` line, and an empty file. The obsolete pcapng Packet Block (type 2) is read like an Enhanced Packet Block. A binary file that is not a pcap or pcapng capture (for example one whose magic number is damaged) is an error (exit 2), never read as a list of names.
 - **Bounded work:**
 
   | limit | value |

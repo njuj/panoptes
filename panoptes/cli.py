@@ -6,9 +6,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import sys
+import traceback
 import time
+import unicodedata
 from dataclasses import asdict
 from pathlib import Path
 
@@ -17,15 +18,17 @@ from .engine import RANK, SEVERITIES, Alert, Conn, Dns, Engine, Tls, public_ip
 
 LOCAL_SUFFIXES = (".home", ".lan", ".local", ".localdomain", ".internal", ".arpa")
 
-ICON = {"critical": "✖", "high": "✖", "medium": "⚠", "low": "•", "info": "·"}
 COLOR = {"critical": "1;31", "high": "31", "medium": "33", "low": "36", "info": "2"}
 # control characters, and the format characters that reorder or hide text (bidi overrides, zero-width), in names,
 # certificates and paths: shown as escapes so they cannot repaint the terminal or disguise what is printed
-UNSAFE = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
+# control, format (bidi, zero-width, tags), line/paragraph separators, lone surrogates, and code points unassigned
+# in this Python's Unicode (a newer Unicode may make one a format character); private use (Co) stays as it is
+UNSAFE = frozenset(("Cc", "Cf", "Zl", "Zp", "Cs", "Cn"))
 
 
 def clean(text) -> str:
-    return UNSAFE.sub(lambda m: f"\\x{ord(m[0]):02x}" if ord(m[0]) < 256 else f"\\u{ord(m[0]):04x}", str(text))
+    return "".join(c if unicodedata.category(c) not in UNSAFE else f"\\x{ord(c):02x}" if ord(c) < 256
+                   else f"\\u{ord(c):04x}" if ord(c) < 0x10000 else f"\\U{ord(c):08x}" for c in str(text))
 
 
 def _paint(enabled: bool):
@@ -67,7 +70,7 @@ class Out:
         if isinstance(ev, Conn) and not public_ip(ev.ip):
             return
         if isinstance(ev, Tls):
-            addr = f"[{ev.ip}]:{ev.port}" if ":" in ev.ip else f"{ev.ip}:{ev.port}"
+            addr = clean(f"[{ev.ip}]:{ev.port}" if ":" in ev.ip else f"{ev.ip}:{ev.port}")
             what = clean(f"certificate {ev.subject}" if ev.subject else f"hello {ev.sni}")
             line = f"{p(self.clock(ev.ts), '2')}  {p('TLS ', '34')} {who:<22} {addr} {what}"
         elif isinstance(ev, Dns):
@@ -75,22 +78,23 @@ class Out:
             line = (f"{p(self.clock(ev.ts), '2')}  {p('DNS ', '36')} {who:<22} {clean(ev.name)} {p(clean(ev.qtype), '2')} → "
                     f"{clean(ans)}")
         else:
-            addr = f"[{ev.ip}]:{ev.port}" if ":" in ev.ip else f"{ev.ip}:{ev.port}"
+            addr = clean(f"[{ev.ip}]:{ev.port}" if ":" in ev.ip else f"{ev.ip}:{ev.port}")
             line = f"{p(self.clock(ev.ts), '2')}  {p('CONN', '35')} {who:<22} {addr}"
         print(line + (p(f"  [{action}]", "33") if action and action != "forwarded" else ""), flush=True)
 
-    def alert(self, a: Alert):
+    def alert(self, a: Alert, source: str | None = None):
         if RANK[a.severity] > RANK[self.args.min_severity]:
             return
         if self.args.json:
-            print(json.dumps(a.to_dict()), flush=True)
+            # source: the file whose event raised this line (analyze only); additive, schema_version unchanged
+            print(json.dumps({**a.to_dict(), **({"source": source} if source is not None else {})}), flush=True)
             return
         p = self.p
         who = f"  {clean(os.path.basename(a.process))}" + (f" (pid {a.pid})" if a.pid else "") if a.process else ""
         tech = f"  {a.technique}" if a.technique else ""
-        print(f"{p(self.clock(a.last), '2')}  {p(f'{ICON[a.severity]} {a.severity.upper():<8}', COLOR[a.severity])} "
+        print(f"{p(self.clock(a.last), '2')}  {p(f'{a.severity.upper():<8}', COLOR[a.severity])} "
               f"{p(clean(a.title), '1')}{p(who, '36')}{p(tech, '35')}", flush=True)
-        print(p(f"            └ {clean(a.detail)}", "2"), flush=True)
+        print(p(f"          └ {clean(a.detail)}", "2"), flush=True)
 
     def summary(self, engine: Engine, elapsed: float, header: str):
         if self.args.json:
@@ -101,22 +105,27 @@ class Out:
         print()
         print(p(f" panoptes v{__version__}", "1;36") + p(f"  ·  {header}  ·  {engine.events:,} events  ·  {elapsed:.0f}s", "2"))
         if not shown:
-            print(p(" ✔ nothing suspicious seen", "1;32"))
+            print(p(" nothing suspicious seen", "1;32"))
             return
         for a in shown[:40]:
             who = clean(os.path.basename(a.process)) if a.process else ""
             times = f"×{a.count}" if a.count > 1 else ""
-            print((f"   {p(f'{ICON[a.severity]} {a.severity.upper():<8}', COLOR[a.severity])} {clean(a.title)}  "
+            print((f"   {p(f'{a.severity.upper():<8}', COLOR[a.severity])} {clean(a.title)}  "
                    f"{p(who, '36')} {p(times, '2')}").rstrip())
         counts = engine.summary()
         print(p(" " + "  ·  ".join(f"{counts[s]} {s}" for s in SEVERITIES if counts[s]), "1"))
 
 
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        super().error(clean(message))     # argparse quotes the offending argument (a file name can start with -)
+
+
 def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(prog="panoptes", description="See every DNS lookup and outbound connection, and which ones "
+    ap = _Parser(prog="panoptes", description="See every DNS lookup and outbound connection, and which ones "
                                  "look like malware: C2 beacons, DGAs, DNS tunneling and exfiltration, RAT ports, dynamic DNS.")
     ap.add_argument("-V", "--version", action="version", version=f"%(prog)s {__version__}")
-    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub = ap.add_subparsers(dest="cmd", required=True, parser_class=_Parser)
 
     def common(p):
         p.add_argument("--json", action="store_true", help="one JSON alert per line")
@@ -152,6 +161,15 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    try:
+        return _main(argv)
+    except Exception:  # noqa: BLE001 - a bug: Python's traceback, escaped (it can quote the input), and 2, the error code
+        for line in traceback.format_exc().rstrip("\n").split("\n"):   # not splitlines(): it also splits on \x1c, \x85, \u2028
+            print(clean(line), file=sys.stderr)
+        return 2
+
+
+def _main(argv: list[str] | None = None) -> int:
     for s in (sys.stdout, sys.stderr):   # a piped Windows console is cp1252: never crash on a glyph
         try:
             s.reconfigure(encoding="utf-8", errors="replace")
@@ -183,12 +201,12 @@ def main(argv: list[str] | None = None) -> int:
                 for ev in sources.read(path, notes):
                     out.event(ev)
                     for a in engine.feed(ev):
-                        out.alert(a)
+                        out.alert(a, str(path))
             except (OSError, sources.SourceError) as e:
                 print(f"panoptes: {clean(e)}", file=sys.stderr)
                 failed = True                            # the other files are still read
             for note in notes:
-                print(f"panoptes: {clean(path.name)}: {note}", file=sys.stderr)
+                print(f"panoptes: {clean(path.name)}: {clean(note)}", file=sys.stderr)
         out.summary(engine, time.time() - started, f"{len(args.files)} file(s)")
         return 2 if failed else _exit(engine, args)
 
@@ -204,7 +222,7 @@ def main(argv: list[str] | None = None) -> int:
         if not args.json:
             print(p(f" panoptes v{__version__}", "1;36") + p("  ·  watching this machine  ·  Ctrl+C to stop", "2"))
             if not live.dns:
-                print(p(" ⚠ DNS lookups are not visible yet: connections only. Run `panoptes enable-dns-log` once as "
+                print(p(" DNS lookups are not visible yet: connections only. Run `panoptes enable-dns-log` once as "
                         "administrator to see every lookup and the program behind it.", "33"))
             print()
         try:
