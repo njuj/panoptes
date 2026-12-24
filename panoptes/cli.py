@@ -1,5 +1,5 @@
 """panoptes: the all-seeing watcher of DNS and outbound connections.
-Exit codes: 0 nothing at or above --fail-on · 1 alerts · 2 could not run."""
+Exit codes: 0 nothing at or above --fail-on · 1 alerts · 2 could not run (sessions: 0 or 2)."""
 
 from __future__ import annotations
 
@@ -96,6 +96,31 @@ class Out:
               f"{p(clean(a.title), '1')}{p(who, '36')}{p(tech, '35')}", flush=True)
         print(p(f"          └ {clean(a.detail)}", "2"), flush=True)
 
+    def session(self, r: dict, source: str):
+        if self.args.json:
+            print(json.dumps({**r, "source": source}))
+            return
+        p = self.p
+        ends = [clean(f"[{e['ip']}]:{e['port']}" if ":" in e["ip"] else f"{e['ip']}:{e['port']}") for e in (r["client"], r["server"])]
+        state = f"{' '.join(r['state'])} · {'complete' if r['complete'] else 'incomplete'} · frames {r['first_frame']}-{r['last_frame']}"
+        print(f"{p(self.clock(r['first']), '2')}  {ends[0]} → {ends[1]}  {p(clean(r.get('version') or r['protocol']), '1')}  "
+              f"{r['last'] - r['first']:.1f}s  {r['client']['bytes']:,} B sent, {r['server']['bytes']:,} B received  {p(state, '2')}")
+        if r["recognised_by"]:
+            fields = [f"{k}: {r[k]}" for k in ("sni", "request", "host", "status", "banner", "query", "qtype") if r.get(k)]
+            print(p(clean("          └ " + ", ".join([*fields, f"recognised by: {r['recognised_by']}"])), "2"))
+        for side in ("client", "server"):
+            h = r[side]
+            if h["incomplete"]:
+                print(p(f"          └ {side} incomplete: {', '.join(h['incomplete'])}", "2"))
+            if h["gaps"]:
+                where = [f"{m['start']}-{m['end'] - 1}" for m in h["missing"][:5]] + ["..."] * (h["gaps"] > 5)
+                print(p(f"          └ missing from the {side}: {h['gap_bytes']:,} bytes, at {', '.join(where)}", "33"))
+        for o in r["observations"]:
+            at = f" (frame {o['frame']})" if o["frame"] else ""
+            print(p(clean(f"          └ observed: {o['detail']}{at}"), "33"))
+        for limit in r["limits"]:
+            print(p(clean(f"          └ limit: {limit}"), "2"))
+
     def summary(self, engine: Engine, elapsed: float, header: str):
         if self.args.json:
             return
@@ -156,6 +181,11 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("files", nargs="+", type=Path)
     common(a)
 
+    s = sub.add_parser("sessions", help="list the TCP connections of captures (pcap, pcapng): bytes, gaps, conflicts, protocol")
+    s.add_argument("files", nargs="+", type=Path)
+    s.add_argument("--json", action="store_true", help="one JSON record per connection and line")
+    s.add_argument("--no-color", action="store_true")
+
     sub.add_parser("enable-dns-log", help="switch on Windows' DNS Client log (administrator) so watch sees every lookup")
     return ap
 
@@ -209,6 +239,21 @@ def _main(argv: list[str] | None = None) -> int:
                 print(f"panoptes: {clean(path.name)}: {clean(note)}", file=sys.stderr)
         out.summary(engine, time.time() - started, f"{len(args.files)} file(s)")
         return 2 if failed else _exit(engine, args)
+
+    if args.cmd == "sessions":
+        from . import sessions, sources
+        failed = False
+        for path in args.files:
+            notes = []
+            try:
+                for record in sessions.read(path, notes):
+                    out.session(record, str(path))
+            except (OSError, sources.SourceError) as e:
+                print(f"panoptes: {clean(e)}", file=sys.stderr)
+                failed = True                            # the other files are still read
+            for note in notes:
+                print(f"panoptes: {clean(path.name)}: {clean(note)}", file=sys.stderr)
+        return 2 if failed else 0
 
     if args.cmd == "watch":
         if sys.platform != "win32":
