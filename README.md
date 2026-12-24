@@ -56,7 +56,7 @@ $ panoptes trap --guard -v
 
 That was a real run on Windows: real lookups, real answers, and the program behind each one identified from the socket that asked.
 
-## Three ways to use it
+## Four ways to use it
 
 ```bash
 pip install git+https://github.com/njuj/panoptes
@@ -64,15 +64,50 @@ pip install git+https://github.com/njuj/panoptes
 panoptes watch                     # this Windows machine, live: every connection and lookup, with its program
 panoptes trap --sinkhole 10.0.0.5  # a DNS server for malware analysis: every name answers with your listener
 panoptes analyze capture.pcapng    # Wireshark/tcpdump captures, Zeek dns.log, saved events or a list of domains
+panoptes sessions capture.pcapng   # one record per TCP connection of a capture, with the protocol its content shows
 ```
 
 | mode | what it sees | needs |
 |---|---|---|
 | `watch` | every new TCP connection (IPv4 and IPv6) and the program that opened it. With the DNS Client log on, also every lookup, its answer, and the program that asked | Windows; `panoptes enable-dns-log` once as administrator for lookups |
 | `trap` | every question sent to it. `--sinkhole IP` answers all of them with your address (ApateDNS-style), `--nxdomain` says no name exists, `--guard` forwards normally but sinkholes flagged names, and with no option it forwards and watches | point a machine's or VM's DNS at it; port 53 |
-| `analyze` | pcap and pcapng (Ethernet, Linux SLL, raw IP, VLANs; IPv4 and IPv6): DNS, connections and TLS handshakes (the server name, and the certificate up to TLS 1.2), with TCP segments put back in order. Also Zeek `dns.log`, panoptes' own `--save` files, plain domain lists | nothing |
+| `analyze` | pcap and pcapng (Ethernet, Linux SLL, raw IP, VLANs; IPv4 and IPv6): DNS over UDP and TCP, connections and TLS handshakes (the server name, and the certificate up to TLS 1.2), with TCP segments put back in order. Also Zeek `dns.log`, panoptes' own `--save` files, plain domain lists | nothing |
+| `sessions` | the TCP connections of pcap and pcapng files, see [Sessions](#sessions) | nothing |
 
 `--json` prints one alert per line for a SIEM, with its `confidence` and `evidence` (see [How sure is it](#how-sure-is-it)) and `schema_version: 2`; with `analyze`, `source` names the file whose event raised the line. `-v` prints every lookup and connection as it happens. `--save events.jsonl` records them all so you can analyze them again later. Exit codes: `0` nothing at or above `--fail-on` (default `high`), `1` alerts, `2` it could not run (a bad option, a port the trap cannot listen on, `watch` off Windows, `enable-dns-log` refused, an unexpected error: Python's traceback, escaped, on stderr) or could not read one of the files, including a binary file that is not a capture (the others are still read and their alerts printed).
+
+## Sessions
+
+```text
+$ panoptes sessions capture.pcap
+14:42:12  10.0.0.5:50101 → 198.51.100.9:80  TLS 1.3  0.1s  517 B sent, 0 B received  syn syn-ack established fin · complete · frames 1-8
+          └ sni: cdn.update-check.net, recognised by: ClientHello
+          └ observed: the content is TLS, on port 80, which is registered for HTTP
+14:42:12  10.0.0.5:50102 → 198.51.100.9:8080  HTTP  0.1s  52 B sent, 21 B received  syn syn-ack established · incomplete · frames 9-15
+          └ request: GET /status HTTP/1.1, host: intranet.example.com, recognised by: request line
+          └ client incomplete: its end (FIN) was not captured
+          └ server incomplete: its end (FIN) was not captured, bytes are missing
+          └ missing from the server: 883 bytes, at 17-899
+          └ observed: client: 1 segments repeat bytes with different content (5 bytes differ, first at offset 6); the first copy was kept (frame 13)
+```
+
+A synthetic capture: a ClientHello cut after its first byte and sent in reverse order, and an HTTP request partly sent again with another path.
+
+`sessions` puts each TCP connection back together from its packets and prints one record per connection; `--json` prints one JSON object per line, with `schema_version: 1` and `source`. It raises no alerts: exit code `0`, or `2` when a file could not be read.
+
+| field | meaning |
+|---|---|
+| `client`, `server` | address, port, packets, distinct stream `bytes` captured. `complete` is true only when the start (SYN) and end (FIN) were captured and no byte between them can be missing; otherwise `incomplete` says why. It says nothing about conflicts. `gaps` and `gap_bytes` count what is missing, `missing` lists the ranges (`start` up to, not including, `end`, counted from the first byte after the SYN) and `runs` the ranges captured, each with the `first_frame` and `last_frame` it came from; both list the first 20. `repeated_bytes`; `conflicts`, `conflict_bytes`, `conflict_at`, `conflict_frame` (the same bytes sent again with different content) |
+| `client_known_by` | `SYN`, or what only a client sends (`ClientHello`, `request line`, `length-prefixed query`), or a guess from the port numbers |
+| `first`, `last` | earliest and latest packet time, in seconds since 1970 |
+| `first_frame`, `last_frame` | numbers of its first and last packet in the file, from 1, counting packets that could not be read |
+| `complete` | both sides are complete |
+| `state` | what was seen, in order: `syn`, `syn-ack`, `established`, `fin`, `rst`; it starts with `mid-stream` when no SYN of the client was captured |
+| `protocol`, `recognised_by` | read from the first bytes, never from the port. TLS: `sni`, `version`, `version_from`. HTTP: `request`, `host` or `status`. SSH: `banner`. DNS: `query`, `qtype`. Anything else is `unknown`. No other content is printed; a field is cut at 256 characters |
+| `observations` | facts worth a look, not verdicts, with the first `frame` that showed it where there is one: `port-mismatch`, `mixed-protocols`, `overlap-conflict`, `stray-segments`, `sequence-jump`, `before-start`, `second-syn` |
+| `limits` | what a limit kept from being read or compared in this connection |
+
+**Overlaps that differ** are a known way to show a monitor one thing and the receiver another. The first copy is kept and the conflict is reported, here and as a note by `analyze`; which copy the receiver used cannot be known from the capture.
 
 ## What it catches
 
@@ -114,7 +149,7 @@ The evidence is what was measured: a beacon's contact count, interval and jitter
 - **TLS on real servers:** handshakes recorded from real connections to github.com and pypi.org (TLS 1.2 and 1.3) and cloudflare-dns.com read back with the right server names and certificates, and raised **0** alerts.
 - **The trap, on Windows:** real `nslookup` queries were answered, sinkholed and blocked, each attributed to `nslookup.exe` by the PID owning the source port.
 - **watch, on my everyday PC without administrator rights:** it judged 38 open connections from Claude, Chrome, Discord, ASUS and Windows services and raised **0** alerts.
-- **Tests:** 63 tests cover simulated dnscat2 and iodine exfiltration, CryptoLocker and hash DGAs, a jittered 30-second RAT beacon, Quasar's port over duckdns, mshta, stealer habits, pcap and Zeek parsing, real OpenSSL handshakes with AsyncRAT and Cobalt Strike certificates, TCP segments out of order, DoH from a background program, and the trap answering over a real socket. They also cover the quiet side: normal browsing and periodic Microsoft telemetry, a Dropbox client, Brave's updater and a browser tab polling its site. The 35 in `tests/test_hardening.py` feed it hostile input or check exit codes and escaping: saved events whose addresses carry escape sequences, damaged and forged captures, 300 seeded random damages to captures, saved events with extreme values, DNS names past the protocol's limits, escape sequences in names, a flood against the trap, forged answers racing the upstream's, and a DNS tunnel against guard mode. On GitHub's Windows runner (administrator), CI switches on the DNS Client log and checks that `watch` sees real lookups and flags them.
+- **Tests:** 102 tests cover simulated dnscat2 and iodine exfiltration, CryptoLocker and hash DGAs, a jittered 30-second RAT beacon, Quasar's port over duckdns, mshta, stealer habits, pcap and Zeek parsing, real OpenSSL handshakes with AsyncRAT and Cobalt Strike certificates, TCP segments out of order, DoH from a background program, and the trap answering over a real socket. They also cover the quiet side: normal browsing and periodic Microsoft telemetry, a Dropbox client, Brave's updater and a browser tab polling its site. The 35 in `tests/test_hardening.py` feed it hostile input or check exit codes and escaping: saved events whose addresses carry escape sequences, damaged and forged captures, 300 seeded random damages to captures, saved events with extreme values, DNS names past the protocol's limits, escape sequences in names, a flood against the trap, forged answers racing the upstream's, and a DNS tunnel against guard mode. The 39 in `tests/test_sessions.py` check TCP reassembly against a byte-by-byte model, handshakes and lookups split across segments, and the session records. On GitHub's Windows runner (administrator), CI switches on the DNS Client log and checks that `watch` sees real lookups and flags them.
 
 ## Limits
 
@@ -122,6 +157,8 @@ The evidence is what was measured: a beacon's contact count, interval and jitter
 - **Without administrator rights, `watch` sees connections only:** IPs and programs, no names. `panoptes enable-dns-log` fixes that once.
 - **Dictionary-word DGAs read like language and pass.** A beacon with very high jitter (over 20%) also passes. These are heuristics; they show you where to look.
 - **TLS 1.3 encrypts the certificate,** so `rat-cert` needs TLS 1.2 or older (AsyncRAT and its forks use .NET's SslStream, which still negotiates 1.2 on many systems). Encrypted Client Hello hides the server name too; it is still rare outside Cloudflare.
+- **Reassembly sees what the capture shows.** IP fragments are not put back together, and checksums and TTLs are not checked, so a segment the receiver would have dropped counts as a copy. Data lost after the last captured segment shows as a gap only when the FIN was captured; without it the side is `incomplete`. Data after a FIN stays in its connection and makes the side `incomplete`, because the receiver may have dropped that FIN; only a new SYN, or data more than 1 MB away once both sides sent a FIN or one reset the connection, starts another record. A forged FIN from each end followed by a forged SYN on the same ports (packets the receiver drops, for example with bad checksums) still starts a new record: the first record can then say `complete` although more data followed, and `analyze` does not read a ClientHello split around them and prints no note.
+- **Only the first copy of a byte is read.** When a harmless ClientHello, or bytes that are not TLS, are sent before the real ClientHello at the same place, `analyze` does not see the real server name. The conflict is noted on stderr and listed by `sessions`, but the second copy is not shown. In `analyze`, DNS over TCP is read on port 53 only.
 - **Live mode watches TCP only;** UDP flows other than DNS are not followed.
 - **Guard mode judges a name after forwarding it,** because the verdict needs the lookup: the first one or two queries of a DNS tunnel, and each new DGA name, still reach the upstream resolver. After that, a tunnel's whole domain is blocked. Anyone who can query the trap can also get a domain blocked for everyone on it, by asking for names that look like a tunnel under it.
 - **In a capture the program is unknown,** so a browser tab polling a site on a timer is still a `high` beacon there.
@@ -139,12 +176,14 @@ The evidence is what was measured: a beacon's contact count, interval and jitter
   | memory for a capture or log file | one packet or line at a time, not the file (a 50 MB pcap: under 1 MB; before 0.3.0, 50 MB) |
   | one packet or pcapng block | 16 MB; a bigger one is skipped and noted (a record claiming 100 MB was read whole before) |
   | a DNS name | 255 bytes on the wire, compression pointers followed (at most 11 deep); longer names are refused and ignored by the rules |
-  | TCP connections followed for TLS at once | 50,000 (200,000 never-closed connections: 30 MB; before, 134 MB); let go at FIN or RST |
-  | one TLS handshake | 128 KB, with up to 256 segments kept while a gap fills |
+  | TCP connections followed at once | 50,000 (about 92 MB when every one stops inside a TLS handshake); past that the least recently active one is let go |
+  | content kept for all TCP connections | 32 MB; past that the content of the connection that has held some the longest is dropped |
+  | content kept of one direction | 128 KB in `analyze`, 32 KB in `sessions`: overlapping copies are compared inside it |
+  | separate runs of bytes per direction | 256 while gaps wait to fill; past that the furthest gap is closed and stays counted |
   | queries the trap handles at once | 64; past that a flood is dropped (3,000 queries with a slow upstream held 2,327 threads before) |
   | distinct subdomains counted per domain | 200 (the point where `dns-exfil` fires) |
 
-- **Known limits of the limits.** Early segments are copies of the capture, so a hostile capture can make panoptes hold about as much as its own TCP payload. The 50,000 connections count every TCP connection that carried data and has not closed; past that, later connections are not read for TLS, and that is noted. `watch` and `trap` keep one entry per destination they have seen, so a long run grows with the number of distinct names (300,000 under one domain: 39 MB).
+- **Known limits of the limits.** A stream still being read is held up to three times (as captured, as TLS records, as handshake messages), so the 32 MB can mean about 100 MB. Whatever a limit cut is noted on stderr, and in `sessions` also in the record. `analyze` keeps one entry per connection attempt that never sent data and per unanswered query until the end of the capture. `watch` and `trap` keep one entry per destination they have seen, so a long run grows with the number of distinct names (300,000 under one domain: 39 MB).
 
 ## Layout
 
@@ -154,10 +193,13 @@ panoptes/domains.py   registrable names, the letter-pair model, encoded-data che
 panoptes/wire.py      DNS messages on the wire (parse and answer)
 panoptes/trap.py      the DNS server: forward, sinkhole, nxdomain, guard
 panoptes/windows.py   live Windows: connection tables with owners, the DNS Client log (ctypes, read-only)
-panoptes/sources.py   pcap, pcapng, Zeek dns.log, saved events, domain lists; TCP reassembly for TLS
+panoptes/sources.py   pcap, pcapng, Zeek dns.log, saved events, domain lists; the TLS and DNS inside TCP streams
+panoptes/tcp.py       TCP reassembly: order, gaps, overlaps, limits
+panoptes/sessions.py  one record per TCP connection, with the protocol its content shows
 panoptes/tls.py       ClientHello server names, X.509 certificates (a small DER reader), default RAT/C2 certificates
 tests/simulate.py     malware-shaped traffic and pcap bytes, generated offline
 tests/make_tls_capture.py   real OpenSSL handshakes, in memory, written as tests/fixtures/tls.pcap
+tests/test_sessions.py      reassembly against a byte-by-byte model, split handshakes, DNS over TCP, session records
 tests/test_hardening.py     hostile captures, logs and packets, the trap under load, false positives, evidence
 ```
 

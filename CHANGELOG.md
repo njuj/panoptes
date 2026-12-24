@@ -1,9 +1,26 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
 ### Added
+- `panoptes sessions FILE...`: one record per TCP connection of a pcap or pcapng capture: endpoints, first and last
+  packet (time and frame number), states seen, bytes each way, missing ranges, overlapping copies that differ, and the protocol its content shows (TLS
+  with server name and version, HTTP request line and Host, DNS, SSH banner, else `unknown`) with what it was
+  recognised by. A side is `complete` only when its SYN and FIN were captured and no byte can be missing; otherwise
+  the reasons are listed. Content that does not match the well-known port is listed as an observation. `--json` prints one
+  record per line (`schema_version: 1`). Exit code 0, or 2 when a file could not be read.
+- `analyze` reads DNS over TCP (port 53), split messages included. Before, only DNS over UDP was read.
+- A TCP reassembler (`panoptes/tcp.py`): both directions, sequence wraparound, retransmissions, overlaps, any order.
+  The first copy of a byte is kept; copies that differ, missing bytes, packets cut by the snap length and segments outside any
+  window are counted and noted on stderr. Bounded: 32 MB of content for all connections, 256 separate runs per direction.
 - `analyze --json`: each alert line has `source`, the input file whose event raised it (additive; `schema_version` stays 2). `watch` and `trap` lines have none.
+
+### Fixed
+- `analyze` missed a TLS handshake whose first segment held one byte, arrived after the second, or was sent again with
+  more data, and every handshake on a connection whose short Ethernet frames were captured with their padding (the
+  padding was read as data). The IP length field is now used to cut it off.
+- With more than 50,000 TCP connections open, `analyze` ignored every later one. The least recently active one is now
+  let go instead, and noted when its handshake was not complete.
 
 ### Security
 - A usage error printed the argument argparse quotes back raw: an unknown option such as a file name that starts with
